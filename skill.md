@@ -16,7 +16,7 @@ requests to commands.
 | Research a prospect | `research <id> --url U` (or `--all`) |
 | Prepare a pitch context pack | `draft prepare --prospect <id>` |
 | Queue a pitch you wrote | `draft add --prospect <id> --subject S --body-file F` |
-| Schedule the one follow-up | `draft schedule --prospect <id> [--delay Nd]` |
+| Schedule the one follow-up | `draft schedule --prospect <id> [--delay Nd]` (`--delay` counts business days, default `followup_delay_bd`) |
 | Show the approval queue | `queue --list` / `queue --show <id>` |
 | Approve or skip (human-gated) | `queue --approve <id>...` / `queue --skip <id>...` |
 | Edit a draft | `queue --edit <id> --subject S --body-file F` |
@@ -29,6 +29,8 @@ requests to commands.
 | Manage do-not-contact | `suppress add <email|domain> --reason R`, `suppress list` |
 | Export or delete data | `export --out F`, `purge [--apply]` |
 | Vault summary / integrity | `stats`, `check [--repair]` |
+| Run the engine self-checks | `selftest` |
+| Print the version | `version` |
 
 ## The rules that matter
 

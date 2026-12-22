@@ -404,7 +404,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ca = add("calendar")
     ca.add_argument("verb", choices=["propose", "mark"])
-    ca.add_argument("target_id", type=int)
+    ca.add_argument("target_id", nargs="?", type=int)
+    ca.add_argument("--reply", type=int, help="reply id for propose")
     ca.add_argument("--slots")
     ca.add_argument("--slots-file")
     ca.add_argument("--status", choices=["booked", "declined"])
@@ -447,7 +448,14 @@ def _envelope(action: str, data=None, error: str | None = None) -> dict:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    args = build_parser().parse_args(argv)
+    wants_json = "--json" in argv
+    try:
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:
+        # D66/AC-65: a usage error under --json still emits one envelope.
+        if exc.code == 2 and wants_json:
+            print(json.dumps(_envelope("cli", error="usage error (see stderr)")))
+        raise
     try:
         handler = globals()[DISPATCH[args.action]]
         return handler(args)
@@ -476,7 +484,10 @@ def cmd_stats(args): raise NotImplementedError
 def cmd_check(args): raise NotImplementedError
 def cmd_selftest(args): raise NotImplementedError
 def cmd_version(args):
-    print(f"outbound-agent {VERSION}")
+    if getattr(args, "json", False):
+        print(json.dumps(_envelope("version", data={"version": VERSION})))
+    else:
+        print(f"outbound-agent {VERSION}")
     return EXIT_OK
 
 
