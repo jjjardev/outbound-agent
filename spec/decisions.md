@@ -1,0 +1,131 @@
+# Decisions
+
+Project: Outbound Agent
+Started: 2026-12-22
+Skill version: 0.8.1
+Completeness history: R1 94% → R2 100% → review revision 100%
+Status: FROZEN
+Decisions: 122 total, 0 OPEN
+
+- D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
+- D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
+- D3 [INFERRED] The deliverable is a portable, CLI-native AI agent skill for coding harnesses such as OpenCode, Claude Code, and Gemini CLI. — source: seed, round 1
+- D4 [INFERRED] Inputs are a portfolio URL plus local GitHub repositories and resume files; outputs are the developer's core stack, shipped projects, and an Ideal Client Profile. — source: seed, round 1
+- D5 [INFERRED] Discovery and enrichment use external tools through MCP servers or CLI scripts. — source: seed, round 1
+- D6 [INFERRED] Drafts queue for terminal approval before dispatch, and sending is throttled through the developer's configured email provider. — source: seed, round 1
+- D7 [INFERRED] Incoming replies are monitored, classified by intent, and used to coordinate calendar bookings. — source: seed, round 1
+- D8 [INFERRED] One operator (the developer), local-first; no multi-tenant service is implied. — source: seed, round 1
+- D9 [INFERRED] The engine hosts no LLM: drafting and intent judgment run in the harness agent, as in HoardCore ("not an agent harness"). — source: HoardCore architecture + seed, round 1
+- D10 [DELEGATED] Stack: Python 3.11+ single-file engine plus CLI (HoardCore style) - chosen at Q2; rationale: matches HoardCore and the existing tooling. — source: Q2, round 1
+- D11 [DELEGATED] State: SQLite vault under a data dir plus artifacts/ for outputs - chosen at Q3. — source: Q3, round 1
+- D12 [DELEGATED] Email send: SMTP from local config/env with a provider seam - chosen at Q4. — source: Q4, round 1
+- D13 [DELEGATED] Reply read: IMAP polling of the configured mailbox - chosen at Q5. — source: Q5, round 1
+- D14 [DELEGATED] Discovery adapter: one adapter over MCP first, CLI scripts as fallback - chosen at Q6. — source: Q6, round 1
+- D15 [DELEGATED] Throttle defaults: 20/day, 5/hour, 30-90 s jitter, all configurable - chosen at Q7. — source: Q7, round 1
+- D16 [DELEGATED] Sequence v1: first touch plus one scheduled follow-up, both approved before send - chosen at Q8. — source: Q8, round 1
+- D17 [DELEGATED] Approval: interactive terminal queue with batch approve - chosen at Q9. — source: Q9, round 1
+- D18 [DELEGATED] Calendar: propose slots in the reply with an ICS/link and never auto-book - chosen at Q10. — source: Q10, round 1
+- D19 [DELEGATED] Provenance: [V]/[E]/[H] tags on research artifacts, never inside an email body - chosen at Q11. — source: Q11, round 1
+- D20 [DELEGATED] Prospect data: local vault, kept until deleted, with export and delete verbs - chosen at Q12. — source: Q12, round 1
+- D21 [DELEGATED] Address checking: syntax, dedupe, and suppression list; MX check optional - chosen at Q13. — source: Q13, round 1
+- D22 [DELEGATED] Non-goals accepted: no auto-send, no LinkedIn scraping, no CRM sync, no multi-tenant SaaS, no built-in LLM, no purchased contact lists - chosen at Q14. — source: Q14, round 1
+- D23 [DELEGATED] Documentation contract: README.md for humans, AGENTS.md trigger, skill.md operating manual - chosen at Q15. — source: Q15, round 1
+- D24 [DECIDED] Project name is outbound-agent - Oracle chose at the Q1 re-ask (pure taste, no default existed). — source: Q1, round 2
+- D25 [DELEGATED] Vault schema: one SQLite DB with user_version migrations and tables for profile, sources, prospects, research, drafts, sequences, sends, replies, meetings, suppressions, audit, and meta - chosen at Q16. — source: Q16, round 2
+- D26 [DELEGATED] Source retention: raw source text plus content hash and provenance (URL/file, fetched_at) in the DB, with FTS5 over research notes - chosen at Q17. — source: Q17, round 2
+- D27 [DELEGATED] Resume formats: .md/.txt/.json always; PDF/DOCX only when the optional library is installed (lazy import) - chosen at Q18. — source: Q18, round 2
+- D28 [DELEGATED] Action set: profile, discover, research, draft, queue, send, replies, calendar, suppress, export, purge, stats, check, selftest, version - chosen at Q19. — source: Q19, round 2
+- D29 [DELEGATED] Drafting has no in-engine LLM: draft prepare writes an agent context pack, and draft add --body-file queues the agent-written email - chosen at Q20. — source: Q20, round 2
+- D30 [DECIDED] Approval is harness-mediated: non-interactive queue commands driven by the agent inside the AI harness; no terminal TUI - the Oracle's own answer at Q21. — source: Q21, round 2
+- D31 [DELEGATED] Intent set: interested, meeting-request, question, objection, not-now, not-interested, unsubscribe, bounce, other - chosen at Q22. — source: Q22, round 2
+- D32 [DELEGATED] Reply classification: a deterministic keyword pre-classifier proposes, and the agent records the final label via replies label - chosen at Q23. — source: Q23, round 2
+- D33 [DELEGATED] Calendar output: an ICS file plus a plain-text slot list in the drafted reply - chosen at Q24. — source: Q24, round 2
+- D34 [DELEGATED] Credentials: config holds host/user; secrets only from env or a 0600 file outside the repo - chosen at Q25. — source: Q25, round 2
+- D35 [DELEGATED] Send safety: approved drafts only, --dry-run available, never auto-send - chosen at Q26. — source: Q26, round 2
+- D36 [DELEGATED] Suppression: email and domain entries checked before queueing and before sending; unsubscribe auto-adds - chosen at Q27. — source: Q27, round 2
+- D37 [DELEGATED] Audit trail: JSONL audit log in the data dir plus --json receipts - chosen at Q28. — source: Q28, round 2
+- D38 [DELEGATED] Test strategy: pytest with fake SMTP/IMAP fixtures plus a target-free selftest - chosen at Q29. — source: Q29, round 2
+- D39 [DELEGATED] Distribution: public GitHub repo plus an installable skill folder, MIT license - chosen at Q30. — source: Q30, round 2
+- D40 [DELEGATED] Performance targets: profile build under 60 s for 3 repos + resume, queue render under 200 ms, one prospect research under 60 s excluding external tools - chosen at Q31. — source: Q31, round 2
+- D41 [DECIDED] Approval is harness-mediated and explicit: `queue --approve` takes explicit draft ids (no bare approve-all), `send` is a separate action, AGENTS.md and harness permissions mark approve/send as human-gated (the agent never runs them unasked), the audit records the actor, and NG-1 is reworded to "a human approves through the harness; the agent never sends unapproved mail". — source: cold review R-01 + Oracle answer, revision 2
+- D42 [DECIDED] Fetched page and reply content is untrusted data: artifacts delimit it, the agent never follows instructions from it, and an injection corpus joins the test suite. — source: cold review R-17, revision 2
+- D43 [DECIDED] Evidence references in a pitch are http(s) URLs; `draft add` refuses any body URL absent from the prospect's stored sources or profile evidence, and a `[V]` research claim without a stored source reference is a hard error. — source: cold review R-02, revision 2
+- D44 [DECIDED] Reply threading: each send stores a generated Message-ID; replies match References/In-Reply-To first and sender second; unmatched replies are quarantined; IMAP state is folder plus UIDVALIDITY plus last UID; raw_ref points at the stored raw message. — source: cold review R-03, revision 2
+- D45 [DECIDED] The URL guard resolves and validates every hop (redirects capped), pins the resolved address, covers IPv4/IPv6 private, loopback, link-local and metadata names, rejects encoded tricks, and is tested with redirect-to-private and rebinding fixtures. — source: cold review R-04, revision 2
+- D46 [DECIDED] The error matrix covers resource exhaustion, SMTP dependency loss, invalid config, unsupported Python, adapter timeout, and empty states, each with an exit code, a state guarantee, and a message. — source: cold review R-05, revision 2
+- D47 [DECIDED] Send is a two-phase record: a pending attempt row before SMTP and a confirmation after; on restart a pending attempt is reconciled (Sent folder or operator) and never auto-resent. — source: cold review R-06, revision 2
+- D48 [DECIDED] Throttle windows are rolling over UTC send timestamps; one configured display timezone governs artifacts and ICS; clock, sleep, and RNG are injectable for tests. — source: cold review R-07, revision 2
+- D49 [DECIDED] `calendar propose --reply <id> --slots "ISO,ISO"` (or `--slots-file`) writes an ICS with UID, DTSTAMP, DTSTART/DTEND with TZID, ORGANIZER, ATTENDEE and METHOD:REQUEST; the meetings table only holds proposed until an explicit `calendar mark` records booked or declined. — source: cold review R-08, revision 2
+- D50 [DECIDED] Sequence scheduling: drafts carry sequence_no and scheduled_at; the follow-up defaults to 3 business days; a reply, hard bounce, or suppression cancels it; `sequence schedule` creates it. — source: cold review R-09 + Oracle answer, revision 2
+- D51 [DECIDED] The vault schema is reconciled with D25/D26: a sequences table, FTS5 over research notes (LIKE fallback when FTS5 is unavailable), PK/FK/unique constraints (replies.message_id, sends.message_id), status enums, and a current-revision pointer for profile records. — source: cold review R-10, revision 2
+- D52 [DECIDED] The config surface is a normative table (key, default, env var, secret flag) in the spec and the shipped template; precedence is CLI flag > env > TOML > default. — source: cold review R-11, revision 2
+- D53 [DECIDED] A per-action CLI appendix (syntax, flags, inputs, stdout, exit codes) is added for every action, and AC-18 tests skill.md against it. — source: cold review R-12, revision 2
+- D54 [DECIDED] Export/purge scope is defined per table and file: artifacts are deleted, audit entries are tombstoned (payload redacted, actor/action/ts kept), raw replies and resume sources are purged, and per-surface counts are checked. — source: cold review R-13, revision 2
+- D55 [DECIDED] Address and deliverability handling: validate syntax at ingest and queue, optional MX, require From/Reply-To/List-Unsubscribe headers, and parse bounces to auto-suppress hard bounces. — source: cold review R-14, revision 2
+- D56 [DECIDED] The nine intents are enumerated in the spec; `replies label <id> <intent> [--confidence 0-1]` validates the label; suggested_action is derived from the intent. — source: cold review R-15, revision 2
+- D57 [DECIDED] Acceptance is complete: a traceability test asserts every normative rule is covered by an AC or marked manual, multi-claim ACs are split, and the clock, fixtures, and reference host are named (R-16, R-20). — source: cold review R-16/R-20, revision 2
+- D58 [DECIDED] Header hygiene: the decisions header drops the provisional-name note, and a supersession entry cites D17 while G-4 cites D30 only. — source: cold review R-21/R-22, revision 2
+- D59 [DECIDED] Resume formats are exactly D27's (no EPUB); the optional libraries are pypdf (PDF) and python-docx (DOCX). — source: cold review R-23, revision 2
+- D60 [DECIDED] The JSONL audit log is the single authoritative audit store; the SQLite audit table is removed and AC-15 checks the JSONL. — source: cold review R-24, revision 2
+- D61 [DECIDED] Suppression matching: case-insensitive exact email; a domain entry matches the domain and all subdomains; triggers are the rule proposal, the agent label, an unsubscribe header, or a hard bounce; `suppress` is add/list/remove; purge keeps suppressions unless `--include-suppressions`. — source: cold review R-25, revision 2
+- D62 [DECIDED] Secret enforcement: the 0600 file mode is checked and a loose mode is refused; audit and --json outputs redact secret-shaped fields; a secret-shaped TOML value is a hard error naming the key. — source: cold review R-26, revision 2
+- D63 [DECIDED] Concurrency: sends claim drafts in a transaction and hold a vault lock around the throttle check; a concurrency test is added. — source: cold review R-27, revision 2
+- D64 [DECIDED] Artifact formats (context pack, research note, export JSONL) are defined, with source size caps. — source: cold review R-28, revision 2
+- D65 [DECIDED] The repo layout (engine, docs, tests/, tools/, spec/) is stated, and AC-20 checks the MIT LICENSE and skill packaging. — source: cold review R-29, revision 2
+- D66 [DECIDED] The JSON envelope is defined (ok/action/data or error {code,message}), and it applies to argparse usage errors too when --json is given. — source: cold review R-30, revision 2
+- D67 [DECIDED] The no-network rule's allowed list includes research. — source: cold review R-31, revision 2
+- D68 [DECIDED] A missing config creates the default file and continues with a warning (HoardCore behavior) instead of exiting 2. — source: cold review R-32, revision 2
+- D69 [DECIDED] Discovery adapters are user-supplied: the skill ships no scraper and no contact list, and adapter provenance is the user's responsibility. — source: cold review R-33, revision 2
+- D70 [DECIDED] Profile synthesis is split: the engine extracts stack and projects deterministically, the agent supplies the ICP via `profile set --kind icp --file`, and the engine validates and versions it. — source: Oracle answer on R-18, revision 2
+- D71 [DECIDED] Correction: D17 (terminal queue) is superseded by D30; a supersession MUST be a later entry citing the old decision, never only an index edit. — source: cold review R-22, revision 3
+- D72 [DECIDED] Sequence scheduling folds into `draft schedule --prospect ID [--delay Nd]`; no new `sequence` action is added (the action set D28 stands). — source: cold review N-01, revision 3
+- D73 [DECIDED] An audit tombstone is an APPENDED record referencing the original with redacted fields, never a rewrite: the JSONL stays append-only and purge appends tombstones. — source: cold review N-02, revision 3
+- D74 [DECIDED] Transport security is explicit: smtp_tls (starttls default, ssl, none), imap_ssl (default true), certificate verification on by default; plaintext or a verification downgrade is refused. — source: cold review N-03, revision 3
+- D75 [DECIDED] Calendar slots carry a duration (default 30 minutes) and the configured TZID; the ICS is written to artifacts and referenced in the drafted reply, and the human sends it (the engine sends text only). — source: cold review N-04, revision 3
+- D76 [DECIDED] Data and format clarifications: a partial unique index keeps one is_current profile per kind; artifact formats (context pack, research note, export JSONL) are defined; export under --json rides in the envelope or requires --out; oversize sources are skipped with a named warning; `[V]` references use `[V#<source-id>]`. — source: cold review R-02/N-05/N-09/N-12/N-14/N-15, revision 3
+- D77 [DECIDED] Transport and config clarifications: secret_file key with a documented KEY=VALUE format, list_unsubscribe key plus the one-click header, send refuses without from_address, --tool and --results are independent with MCP input preferred, business days are Mon-Fri in the configured timezone with followup_delay_bd (minimum 1, default 3), and adapter commands run as argv without a shell with cwd, env, and timeout defined. — source: cold review R-11/N-06/N-07/N-08/N-13, revision 3
+- D78 [DECIDED] Send and reply lifecycle clarifications: sends store the generated Message-ID and raw_ref points at the stored raw message; a pending attempt is reconciled from the Sent folder or by an operator command; sleep and RNG are injectable; sends.status failed is written only on a definitive SMTP rejection, and a draft with a pending attempt stays unclaimable. — source: cold review R-03/R-06/R-07/N-11, revision 3
+- D79 [DECIDED] CLI and acceptance clarifications: `queue --edit` opens $EDITOR on the draft body; stats, check, and selftest outputs are defined in the appendix; suggested_action maps from the intent and confidence defaults to the classifier's value; suppression triggers are enumerated in normative text; multi-claim ACs are reworded precisely and AC-10 covers --edit. — source: cold review R-12/R-15/R-16/R-25, revision 3
+- D80 [DECIDED] Approval provenance is policy-level: the engine cannot cryptographically prove human origin, so AGENTS.md plus harness permissions are the enforcement boundary, recorded as a known limit rather than claimed as engine-enforced. — source: cold review R-01 residual, revision 3
+- D81 [DECIDED] Dispatch respects scheduling: `send` skips a draft with a future `scheduled_at` or a cancelled sequence, and a reply, hard bounce, or suppression cancels the sequence row. — source: cold review M-01, revision 4
+- D82 [DECIDED] Header values are defined: Reply-To defaults to From; `list_unsubscribe` takes a mailto: or https URL; the one-click header is added only for an https URL; a missing List-Unsubscribe is a warning, and send refuses only when From is unset. — source: cold review M-02, revision 4
+- D83 [DECIDED] `queue --edit ID` requires a TTY (it opens $EDITOR); the non-interactive form is `--edit ID --subject S --body-file F`, and without either it exits 2. — source: cold review M-03, revision 4
+- D84 [DECIDED] TLS values are enumerated: `smtp_tls` is starttls or ssl (no plaintext option), `imap_ssl` is true, and `tls_verify=false` is allowed only for loopback test servers with a warning. — source: cold review M-04, revision 4
+- D85 [DECIDED] A pending send is reconciled through `send --reconcile <id> --sent|--failed` when IMAP cannot confirm it from the Sent folder. — source: cold review M-05, revision 4
+- D86 [DECIDED] `draft schedule` preconditions: a confirmed first-touch send for that prospect, no reply, not suppressed, and at most one non-cancelled follow-up; `--delay Nd` counts business days. — source: cold review M-06, revision 4
+- D87 [DECIDED] AC-16 is phrased against `followup_delay_bd`, not the literal 3, so a valid non-default delay still passes. — source: cold review M-07, revision 4
+- D88 [DECIDED] Address outcomes are defined: an invalid address is skipped with a warning at ingest and exits 2 at queue time; an MX lookup failure with `mx_check` on is a warning that continues. — source: cold review M-08, revision 4
+- D89 [DECIDED] Correction: D72 replaces D50's `sequence schedule` with `draft schedule`, and this entry is the record citing D50 (an index edit alone would not be). — source: cold review M-11, revision 4
+- D90 [DECIDED] A partial dispatch exits 1 with sent/failed counts; exit 2 is only when nothing was sent. — source: cold review M-13, revision 4
+- D91 [DECIDED] M-09 (audit crash window), M-10 (purge/export partial failure) and M-12 (precedence test flag) are deferred minors: the 3-round review cap is reached and each is recorded with its reason in spec/review-findings.md; the Oracle freezes or extends the loop. — source: cold review M-09/M-10/M-12, revision 4
+- D92 [DECIDED] The Oracle extended the loop to a zero-findings round, so M-09 is fixed: every send writes a pending audit event with a unique event id at attempt time and a confirmation event on completion; `check` rebuilds missing confirmation events from the sends table and reports extras, never rewriting lines. — source: cold review M-09 + Oracle extension, revision 5
+- D93 [DECIDED] M-10 is fixed: export writes a temp file and renames it into place; purge appends tombstones first, deletes in dependency order, and is idempotent and resumable, so a crash leaves tombstones and the next run resumes by count. — source: cold review M-10 + Oracle extension, revision 5
+- D94 [DECIDED] M-12 is fixed: a global `--timezone` flag overlaps the `timezone` config key so CLI > env > TOML > default precedence is testable end to end. — source: cold review M-12 + Oracle extension, revision 5
+- D95 [DECIDED] Sequences: a partial unique index on prospect_id where state is not cancelled, the vault lock guards the schedule check, and transitions are scheduled to sent (dispatch) or scheduled to cancelled (reply, hard bounce, suppression, manual skip) with cancel_reason recorded. — source: cold review P-01, revision 6
+- D96 [DECIDED] `check` is read-only and reports; `check --repair` appends missing send-confirmation events and reports extras, excluding tombstoned events; exit 0 clean, 1 discrepancies, 2 error. — source: cold review P-02, revision 6
+- D97 [DECIDED] Reconcile transitions: `--sent` confirms the send and marks the draft sent; `--failed` marks the send failed and returns the draft to draft (re-approval required); `--dry-run` does not combine with reconcile. — source: cold review P-03, revision 6
+- D98 [DECIDED] Editing an approved draft resets it to draft: approval is bound to content. — source: cold review P-04, revision 6
+- D99 [DECIDED] Correction: D84 restricts D74's TLS values; this entry is the record citing D74. — source: cold review P-05, revision 6
+- D100 [DECIDED] AC-4 cites the discovery decisions (D14/D51), not D19. — source: cold review P-06, revision 6
+- D101 [DECIDED] AC-10 is corrected: bare `--edit` without a TTY exits 2; the non-interactive form is `--edit ID --subject/--body-file`. — source: cold review M-03, revision 6
+- D102 [DECIDED] TLS: a verification downgrade is refused for every non-loopback host; a loopback test server may skip verification with a warning (AC-36 scoped accordingly). — source: cold review M-04, revision 6
+- D103 [DECIDED] Evidence URLs: canonicalization also sorts query parameters and decodes unreserved percent-escapes; a URL matches when it equals a source origin or appears in the source text; `--allow-url` justifies a non-evidence URL and is audited. — source: cold review R-02, revision 6
+- D104 [DECIDED] Research inputs are `research ID --url U...` or the prospect's stored signal URLs; per-action `data` shapes are documented in §5.3. — source: cold review R-12, revision 6
+- D105 [DECIDED] Export record scope is one JSON object per prospect with its profile revision, research, drafts, sends, replies, meetings, and suppressions; `sources.kind` distinguishes resume/portfolio/repo/page so purge can target resumes. — source: cold review R-13, revision 6
+- D106 [DECIDED] The traceability grammar is the verifier's normative-line pattern; `(manual)` is a literal token, and AC-7 ends with it. — source: cold review N-09, revision 6
+- D107 [DECIDED] ICP record shape is {target_industry, company_size, buyer_roles, pain_points, trigger_signals, exclusions} validated by `profile set`; extraction reads repo manifests, README headings, and languages for stack and projects. — source: cold review R-18, revision 6
+- D108 [DECIDED] "Secret-shaped" means a key name matching the secret key list (password, token, secret, api key, private key, passphrase); the secret file may define only the two driver password keys; a path inside the repo is refused. — source: cold review R-26, revision 6
+- D109 [DECIDED] §5.3 defines the context pack, research note, export record, and per-action data shapes. — source: cold review R-28, revision 6
+- D110 [DECIDED] AC pointers are corrected by appended entries, never rewritten: D100's fix is AC-9, D101's is AC-20, and D102's TLS rule is AC-70. — source: cold review Q-01, revision 7
+- D111 [DECIDED] The injection AC is AC-13 and carries `(manual)`; 3.57 is corrected to name it. — source: cold review Q-02, revision 7
+- D112 [DECIDED] Traceability is defined non-circularly: rules are the normative lines in §1-§5 and §9, ACs are coverage, and a rule is covered when an AC cites one of its decision numbers or the rule carries `(manual)`; §7 AC lines are not rules. — source: cold review Q-03, revision 7
+- D113 [DECIDED] The export shape is a top-level suppressions array plus profile_revisions {stack, project, icp}; an orphan suppression is exported once. — source: cold review Q-04, revision 7
+- D114 [DECIDED] Successful-fetch ACs exist: a local HTTP fixture exercises the portfolio URL and `research --url` happy paths, asserting stored sources with hashes and written notes. — source: cold review Q-05, revision 7
+- D115 [DECIDED] Multi-claim ACs are reduced to one claim each by moving the second claim into a new APPENDED AC (AC-60 onward), so existing numbers stay stable. — source: cold review R-16, revision 7
+- D116 [DECIDED] Traceability coverage is closed: process-only rules (3.8, 3.56, 3.58, NG-2, NG-3) carry `(manual)`, testable rules get ACs (AC-73 no-network run, AC-74 action set, AC-75 exit codes, AC-76 optional PDF), AC-7 also cites D64, and §2/§4 table rows are not rules (their decisions are covered through ACs). — source: cold review S-01, revision 8
+- D117 [DECIDED] The manual marker sits on rule 3.23 (injection containment), not on AC-13, and 3.57 is corrected to say so. — source: cold review Q-02, revision 8
+- D118 [DECIDED] AC-40 matches the export header (suppressions top-level), `--json` export data is {header, records}, and profile_revisions values are the current revision ids per kind. — source: cold review Q-04, revision 8
+- D119 [DECIDED] AC-37 and AC-38 are split by appending AC-77 (soft bounce does not suppress) and AC-78 (calendar propose books nothing). — source: cold review R-16 residual, revision 8
+- D120 [DECIDED] Matrix-row acceptance: AC-79..AC-83 cover the missing config, partial dispatch, read-only dir, adapter timeout, and empty-state rows, and the unsupported-Python row is marked manual; §4 rows are therefore each AC-verified or manual. — source: cold review T-01, revision 9 — source: cold review R-16 residual, revision 8
+- D121 [DECIDED] Correction: D120's authoritative source is cold review T-01, revision 9; the trailing revision-8 suffix is a formatting artifact and is superseded. — source: cold review U-01, revision 10
+- D122 [DECIDED] The two D88 matrix rows are AC-verified (AC-84..AC-86), and the unsupported-Python row carries the literal `(manual)` token. — source: cold review T-01 residual, revision 10
