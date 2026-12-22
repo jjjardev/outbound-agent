@@ -8,4 +8,4 @@
 - Next brief: tag and publish when asked (`git tag -a v0.1.0`, push, GitHub release with the selftest evidence)
 - Environment facts: linux, Python 3.12.3, ruff 0.17.6, pytest; no real mail server (stdlib fake SMTP/IMAP)
 - Open loops: no real SMTP/IMAP provider run; no live prospect-site acceptance; the parallel stress run had no single-agent baseline and tokens were not metered
-- Last updated: 2026-12-22 by the opencode agent
+- Last updated: 2026-12-23 by the opencode agent

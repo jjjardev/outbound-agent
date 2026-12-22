@@ -29,6 +29,8 @@ The full pipeline and the exact rules are in `spec/spec.md` (the contract);
 - `tools/` - maintainer helpers.
 - `spec/` - the frozen contract and decision log.
 - `outbound_data/`, `artifacts/` - runtime state and deliverables (git-ignored).
+- `.github/workflows/` - CI; `CHANGELOG.md`, `SECURITY.md`, `HANDOFF.md` -
+  release notes, security policy, and session handoff.
 
 ## Development
 
