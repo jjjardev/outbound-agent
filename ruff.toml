@@ -1,0 +1,5 @@
+# Project lint gate: `ruff check .` (same selection as the TAM skill repo).
+target-version = "py311"
+
+[lint]
+select = ["F", "E9", "PLW1510", "UP022", "FURB167"]

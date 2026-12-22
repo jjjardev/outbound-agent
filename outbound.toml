@@ -1,0 +1,34 @@
+# outbound-agent configuration (secrets come from the environment or a 0600
+# file named by secret_file - never from this file, D34/D62).
+
+vault_dir = "outbound_data"
+artifacts_dir = "artifacts"
+timezone = "UTC"
+
+daily_limit = 20
+hourly_limit = 5
+jitter_min_s = 30
+jitter_max_s = 90
+followup_delay_bd = 3
+
+smtp_host = "localhost"
+smtp_port = 587
+smtp_user = ""
+smtp_tls = "starttls"          # starttls | ssl
+
+imap_host = "localhost"
+imap_port = 993
+imap_user = ""
+imap_ssl = true
+imap_folder = "INBOX"
+
+tls_verify = true
+secret_file = ""              # path to a 0600 KEY=VALUE file outside the repo
+from_address = ""
+reply_to = ""                 # defaults to from_address
+list_unsubscribe = ""         # mailto: or https URL
+
+discovery_tool = ""
+discovery_timeout_s = 60
+mx_check = false
+max_source_bytes = 5000000
