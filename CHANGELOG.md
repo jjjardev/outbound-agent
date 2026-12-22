@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to outbound-agent are documented here. Format based on
+Keep a Changelog; versioning is semantic.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+### Added
+- Initial release: a portable, CLI-native agent skill for developer outbound.
+- Single-file Python engine (`outbound_agent.py`) with 15 actions: profile,
+  discover, research, draft, queue, send, replies, calendar, suppress,
+  export, purge, stats, check, selftest, version.
+- Per-hop URL guard (private/loopback/link-local/metadata refused), SQLite
+  vault with `user_version` migrations, TOML config with env and CLI
+  precedence, and JSONL audit.
+- Approval before send, rolling throttle, suppression list, two-phase send
+  records, IMAP reply matching, and ICS proposals (never booked).
+- `AGENTS.md` / `skill.md` / `README.md` agent contract, MIT license, and a
+  pytest suite with stdlib fake SMTP/IMAP servers.
+- `tools/check_version.py` and a GitHub Actions selftest workflow.
