@@ -25,6 +25,9 @@ EXIT_OK, EXIT_PARTIAL, EXIT_USAGE = 0, 1, 2
 SECRET_KEY_RE = re.compile(
     r"(password|token|secret|api[-_]?key|private[-_]?key|passphrase)",
     re.IGNORECASE)
+# Path keys whose names merely contain a secret word: they hold a location,
+# never a secret value (D62/D108).
+NON_SECRET_KEYS = {"secret_file"}
 
 # One schema authority: PRAGMA user_version plus this append-only dict (D51).
 MIGRATIONS = {
@@ -106,8 +109,11 @@ class Config:
         self.path = Path(path)
         self.values: dict = {}
 
-    def load(self) -> dict:
-        """Read the TOML (create a default when absent), apply env overrides."""
+    def load(self, overrides: dict | None = None) -> dict:
+        """Read the TOML (create a default when absent), apply env, then CLI.
+
+        Precedence: default < TOML < environment < overrides (CLI flags).
+        """
         import tomllib
         values: dict = {}
         if self.path.is_file():
@@ -123,14 +129,18 @@ class Config:
                       file=sys.stderr)
             except OSError as exc:
                 raise OutboundError(f"cannot create config {self.path}: {exc}")
+            values = tomllib.loads(self.DEFAULTS_TEXT)  # continue with the defaults
         for key in values:
-            if SECRET_KEY_RE.search(str(key)):
+            if key not in NON_SECRET_KEYS and SECRET_KEY_RE.search(str(key)):
                 raise OutboundError(
                     f"config key {key!r} looks secret; use the environment "
                     f"or secret_file (D62)")
         for key, env in self.ENV_MAP.items():
             if env in os.environ:
                 values[key] = os.environ[env]
+        for key, value in (overrides or {}).items():
+            if value is not None:
+                values[key] = value
         self.values = values
         return values
 
