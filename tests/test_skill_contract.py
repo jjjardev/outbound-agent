@@ -19,18 +19,7 @@ SKILL_MD = ROOT / "skill.md"
 
 # Declared manual/parser gaps. Each key is (kind, name); each value is the
 # xfail reason. Any mismatch not listed here fails the suite.
-KNOWN_GAPS = {
-    ("action", "selftest"): (
-        "manual/parser mismatch: parser has action 'selftest', "
-        "skill.md's action map never mentions it"),
-    ("action", "version"): (
-        "manual/parser mismatch: parser has action 'version', "
-        "skill.md's action map never mentions it"),
-    ("flag", "--reply"): (
-        "manual/parser mismatch: skill.md uses '--reply' for "
-        "'calendar propose', but the parser takes a positional target_id "
-        "and accepts no --reply"),
-}
+KNOWN_GAPS = {}  # empty: every manual/parser mismatch found was fixed
 
 
 def _load_engine():

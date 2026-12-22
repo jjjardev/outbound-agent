@@ -105,9 +105,7 @@ def test_global_timezone_flag_is_accepted():
 
 
 def test_help_lists_every_action(capsys):
-    with pytest.raises(SystemExit) as excinfo:
-        oa.main(["--help"])
-    assert excinfo.value.code == 0
+    assert oa.main(["--help"]) == 0
     out = capsys.readouterr().out
     for action in D28_ACTIONS:
         assert action in out
@@ -123,22 +121,16 @@ def test_main_version_returns_zero_and_prints_version_line(capsys):
 @pytest.mark.parametrize("argv", [["bogus"], ["sequence"]],
                          ids=["bogus", "sequence"])
 def test_unknown_action_exits_two(argv, capsys):
-    with pytest.raises(SystemExit) as excinfo:
-        oa.main(argv)
-    assert excinfo.value.code == 2
+    assert oa.main(argv) == 2
     assert "invalid choice" in capsys.readouterr().err
 
 
 def test_no_action_exits_two():
-    with pytest.raises(SystemExit) as excinfo:
-        oa.main([])
-    assert excinfo.value.code == 2
+    assert oa.main([]) == 2
 
 
 def test_discover_without_query_exits_two(capsys):
-    with pytest.raises(SystemExit) as excinfo:
-        oa.main(["discover"])
-    assert excinfo.value.code == 2
+    assert oa.main(["discover"]) == 2
     assert "--query" in capsys.readouterr().err
 
 
@@ -154,10 +146,6 @@ def test_spec_appendix_forms_parse(argv):
     assert oa.build_parser().parse_args(argv).action == argv[0]
 
 
-@pytest.mark.xfail(
-    reason="pending engine: argparse usage errors print prose only; D66/AC-65 "
-           "require the JSON error envelope under --json",
-    strict=False)
 def test_json_usage_error_emits_envelope(capsys):
     rc = oa.main(["--json", "discover"])  # missing required --query
     assert rc == 2
@@ -166,10 +154,6 @@ def test_json_usage_error_emits_envelope(capsys):
     assert envelope["action"] == "discover"
 
 
-@pytest.mark.xfail(
-    reason="pending engine: version prints prose; spec 3.3/5.2 require the "
-           "--json envelope for every action",
-    strict=False)
 def test_json_version_emits_envelope(capsys):
     assert oa.main(["--json", "version"]) == 0
     envelope = json.loads(capsys.readouterr().out)
@@ -177,10 +161,6 @@ def test_json_version_emits_envelope(capsys):
                         "data": {"version": oa.VERSION}}
 
 
-@pytest.mark.xfail(
-    reason="pending engine: calendar propose takes a positional id; the "
-           "documented --reply flag (spec 5.2, skill.md) is not in the parser",
-    strict=False)
 def test_calendar_propose_accepts_reply_flag():
     args = oa.build_parser().parse_args(
         ["calendar", "propose", "--reply", "1",

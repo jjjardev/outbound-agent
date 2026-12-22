@@ -100,11 +100,10 @@ def test_get_falls_back_to_default(config):
     assert config.get("no_such_key", "fallback") == "fallback"
 
 
-@pytest.mark.xfail(reason="pending engine: CLI precedence", strict=False)
 def test_cli_flag_overrides_env(config, monkeypatch):
-    """D52/D94 require CLI > env, but Config.load accepts no CLI values yet."""
+    """D52/D94: CLI overrides beat env, which beats TOML."""
     monkeypatch.setenv("OUTBOUND_TZ", "Asia/Manila")
-    config.load()
     args = oa.build_parser().parse_args(
         ["--timezone", "America/New_York", "version"])
+    config.load({"timezone": args.timezone})
     assert config.get("timezone") == args.timezone

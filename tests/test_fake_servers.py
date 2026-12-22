@@ -138,8 +138,6 @@ def _engine():
     return module
 
 
-@pytest.mark.xfail(reason="pending engine: Mailer.send is not implemented",
-                   strict=False)
 def test_engine_mailer_sends_through_fake_smtp(config, vault):
     oa = _engine()
     with FakeSMTPServer() as smtp:
@@ -152,16 +150,16 @@ def test_engine_mailer_sends_through_fake_smtp(config, vault):
         assert isinstance(result, dict)
 
 
-@pytest.mark.xfail(reason="pending engine: Mailbox.poll is not implemented",
-                   strict=False)
-def test_engine_mailbox_polls_fake_imap(config, vault):
+def test_engine_mailbox_polls_fake_imap(config, vault, monkeypatch):
     oa = _engine()
+    monkeypatch.setenv("OUTBOUND_IMAP_PASSWORD", "test-only")
     with FakeIMAPServer([MESSAGE]) as imap:
         config.values.update(
             imap_host=imap.host,
             imap_port=imap.port,
             imap_user="bob@example.test",
             imap_folder="INBOX",
+            imap_ssl=False,  # loopback fake server (D102)
         )
         result = oa.Mailbox(vault, config).poll()
         assert isinstance(result, dict)

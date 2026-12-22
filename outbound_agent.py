@@ -862,6 +862,14 @@ class DraftQueue:
         return draft_id
 
 
+def _is_loopback(host: str) -> bool:
+    try:
+        return all(ipaddress.ip_address(i[4][0]).is_loopback
+                   for i in socket.getaddrinfo(host, None))
+    except (socket.gaierror, ValueError):
+        return False
+
+
 def _secret(name: str, config: Config) -> str:
     """Environment first, then a 0600 KEY=VALUE secret file outside the repo."""
     if os.environ.get(name):
@@ -1010,7 +1018,7 @@ class Mailer:
         if limit is not None:
             budget = min(budget, limit)
         sent = failed = skipped = 0
-        smtp = None if dry_run else self._smtp()
+        smtp = None
         try:
             for draft in rows:
                 if sent + failed >= budget:
@@ -1026,6 +1034,8 @@ class Mailer:
                 if dry_run:
                     sent += 1
                     continue
+                if smtp is None:
+                    smtp = self._smtp()
                 cur = conn.execute(
                     "INSERT INTO sends (draft_id, ts, provider, message_id, status, created_at) "
                     "VALUES (?, ?, ?, ?, 'pending', ?)",
@@ -1075,8 +1085,11 @@ class Mailbox:
         port = int(self.config.get("imap_port", 993) or 993)
         if self.config.get("imap_ssl", True):
             m = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context())
-        else:
+        elif _is_loopback(host):
+            # Test-only plaintext against a loopback fake server (D102).
             m = imaplib.IMAP4(host, port)
+        else:
+            raise OutboundError("plaintext IMAP is refused for a non-loopback host (D84)")
         user = self.config.get("imap_user")
         if user:
             m.login(user, _secret("OUTBOUND_IMAP_PASSWORD", self.config))
@@ -1375,10 +1388,13 @@ def main(argv=None) -> int:
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
-        # D66/AC-65: a usage error under --json still emits one envelope.
-        if exc.code == 2 and wants_json:
-            print(json.dumps(_envelope("cli", error="usage error (see stderr)")))
-        raise
+        # D66/AC-65: a usage error under --json still emits one envelope, and
+        # main returns the code (callers get an int, never SystemExit).
+        code = exc.code if isinstance(exc.code, int) else 2
+        if code == 2 and wants_json:
+            action = next((a for a in argv if not a.startswith("-")), "cli")
+            print(json.dumps(_envelope(action, error="usage error (see stderr)")))
+        return code
     try:
         handler = globals()[DISPATCH[args.action]]
         return handler(args)
