@@ -5,7 +5,7 @@ Started: 2026-12-22
 Skill version: 0.8.1
 Completeness history: R1 94% → R2 100% → review revision 100%
 Status: FROZEN
-Decisions: 122 total, 0 OPEN
+Decisions: 123 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -129,3 +129,4 @@ Decisions: 122 total, 0 OPEN
 - D120 [DECIDED] Matrix-row acceptance: AC-79..AC-83 cover the missing config, partial dispatch, read-only dir, adapter timeout, and empty-state rows, and the unsupported-Python row is marked manual; §4 rows are therefore each AC-verified or manual. — source: cold review T-01, revision 9 — source: cold review R-16 residual, revision 8
 - D121 [DECIDED] Correction: D120's authoritative source is cold review T-01, revision 9; the trailing revision-8 suffix is a formatting artifact and is superseded. — source: cold review U-01, revision 10
 - D122 [DECIDED] The two D88 matrix rows are AC-verified (AC-84..AC-86), and the unsupported-Python row carries the literal `(manual)` token. — source: cold review T-01 residual, revision 10
+- D123 [DECIDED] The skill ships a SKILL.md marketplace entry (frontmatter name/description) that points at skill.md as the operating manual instead of duplicating it, so `npx skills add jjjardev/outbound-agent` works. — source: Oracle direction 2026-12-23 (make it installable via skills.sh)

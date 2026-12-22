@@ -5,6 +5,10 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+### Added
+- `SKILL.md` marketplace entry, so the skill installs with
+  `npx skills add jjjardev/outbound-agent` (spec D123).
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

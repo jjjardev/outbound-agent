@@ -25,7 +25,7 @@ import urllib.request
 from pathlib import Path
 from typing import ClassVar
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SCHEMA_VERSION = 1
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",

@@ -3,10 +3,10 @@
 | Artifact | Portable CLI-native agent skill for developer outbound: prospect discovery, research, pitch drafting, harness approval, throttled send, reply triage, calendar coordination |
 |---|---|
 | Date | 2026-12-22 |
-| Status | FROZEN (revision 10) |
-| Decisions | 122 (D1 to D122), 0 OPEN |
+| Status | FROZEN (revision 11) |
+| Decisions | 123 (D1 to D123), 0 OPEN |
 | Completeness at draft | 100% |
-| Skill version | 0.8.1 |
+| Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
 
 ## 0. How to Read This Spec
@@ -147,6 +147,7 @@ Files and directories:
 3.56. Decision numbers MUST be immutable: a superseded decision is corrected by a later entry citing it, and the §6 index MUST NOT be the only record of a supersession. (D58) (D71) (D89) (D99) (D121) (manual)
 3.57. A rule is a normative line in §1-§5 or §9 matching the verifier's pattern (`<n>.<n>.` or `- (G|NG|AC|PT|DC)-<n>.`) with a `(D<n>)` citation; AC lines in §7 are coverage, not rules. A rule is covered when an AC cites one of its decision numbers, or when it carries `(manual)` after the citation (hands-on-only verification). Rule 3.23 carries `(manual)` for the agent's non-execution of injected text (AC-13 tests only the artifact delimiter); table rows in §2 and §4 are not rules, and each §4 row is verified by an AC citing its decision or is marked `(manual)` in the row itself. (D57) (D79) (D106) (D111) (D112) (D117) (D120)
 3.58. Minors deferred at the review cap MUST be recorded with their reasons before the freeze. (D91) (manual)
+3.60. The skill MUST ship a SKILL.md marketplace entry with frontmatter name and description, and it MUST point at skill.md as the operating manual rather than duplicate it. (D123)
 
 ## 4. Error-Handling Matrix
 
@@ -467,7 +468,7 @@ One line per decision; full entries live in `spec/decisions.md`.
 - AC-54. `selftest` runs with no target. (D38)
 - AC-55. The `skill.md` contract test fails when a documented action or flag and the parser disagree. (D23) (D65)
 - AC-56. On the reference host and fixtures, profile build is under 60 s. (D40) (D57)
-- AC-57. The installable skill folder contains the engine, `README.md`, `AGENTS.md`, `skill.md`, the config template, and the MIT `LICENSE`. (D39) (D65)
+- AC-57. The installable skill folder contains the engine, `README.md`, `AGENTS.md`, `skill.md`, `SKILL.md`, the config template, and the MIT `LICENSE`. (D39) (D65) (D123)
 - AC-58. The traceability test classifies every normative rule as AC-covered or `(manual)`. (D57) (D106)
 - AC-59. No `sequence` action exists in the parser. (D72)
 - AC-60. `replies label` records the final label. (D56) (D115)

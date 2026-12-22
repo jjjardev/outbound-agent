@@ -8,6 +8,14 @@ and triages replies.
 
 Local-first and single-operator. The engine never sends anything unapproved.
 
+## Install as a skill
+
+```bash
+npx skills add jjjardev/outbound-agent
+```
+
+Then start a fresh agent session and ask it to find clients for you.
+
 ## Quick start
 
 ```bash
