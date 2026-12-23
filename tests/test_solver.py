@@ -118,3 +118,16 @@ def test_all_endpoints_dead_is_a_clear_error():
                "solver_timeout": 1}
         with pytest.raises(oa.OutboundError, match="no solver endpoint succeeded"):
             oa.fetch_url(target + "/", config=cfg)
+
+
+def test_ac95_unreachable_solver_is_catchable_and_disabled_keeps_exit_two():
+    """3.76/D148: a configured-but-unreachable solver is a distinguishable,
+    catchable refusal (the run warns once and skips the source); a disabled
+    solver keeps AC-87's exit 2 with the flag named."""
+    with serve(_Challenge) as target:
+        dead = {"solver_enabled": True, "solver_url": "http://127.0.0.1:1/v1",
+                "solver_timeout": 1}
+        with pytest.raises(oa.OutboundError, match="no solver endpoint succeeded"):
+            oa.fetch_url(target + "/", config=dead)
+        with pytest.raises(oa.OutboundError, match="solver_enabled"):
+            oa.fetch_url(target + "/")

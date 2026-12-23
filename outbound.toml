@@ -39,3 +39,6 @@ solver_enabled = false
 solver_url = "http://localhost:8191/v1"
 solver_urls = ""            # extra endpoints, comma/space separated
 solver_timeout = 60
+
+# Dossier-run budget ceiling in seconds; empty = max(600, 40 x batch).
+run_budget_s = ""           # env: OUTBOUND_RUN_BUDGET

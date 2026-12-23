@@ -3,8 +3,8 @@
 | Artifact | Portable CLI-native agent skill for developer outbound: prospect discovery, research, pitch drafting, harness approval, throttled send, reply triage, calendar coordination |
 |---|---|
 | Date | 2026-12-22 |
-| Status | FROZEN (revision 12) |
-| Decisions | 124 (D1 to D124), 0 OPEN |
+| Status | FROZEN (revision 19) |
+| Decisions | 183 (D1 to D183), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -528,3 +528,89 @@ One line per decision; full entries live in `spec/decisions.md`.
 ## 10. Open Questions
 
 None.
+
+## 11. Amendment 1 (2026-12-23): onboarding intake, clarification, and prospect dossiers (revision 19)
+
+Status: FROZEN at revision 19; the pre-freeze abstract was confirmed (D145), and this is an amendment to the existing spec, not a new one (D128). The base spec stays the source of truth for what it covers; this section is part of the contract, and the Oracle extended the cold review until no blocker or major remains (D180). Traceability: §11.1 rules are read as §3 lines, §11.2 ACs as §7 lines, §11.3 as §9, §11.4 as §8, §11.5 as an ordinary config table, and §11.6 as §4-style non-rules. (D146) (D166) An AC marked `(manual)` is agent-checked coverage, not pytest; the traceability output distinguishes the two. (D178)
+
+### 11.1 Normative behavior
+
+- 3.66. For a discovery or dossier request with no target (no query, repo, portfolio, or prospect), the skill MUST first send one intake message asking only for the missing inputs among: repository or portfolio location, resume or profile files, target region, target type (organization or person), and goal (client, employer, or collaboration). Other context-free commands (queue, send, replies, export, purge, stats) MUST NOT trigger intake. (D134) (D151)
+- 3.67. Intake MUST accept "use what you have" and fall back to the stored profile and ICP; it MUST NOT re-ask for stored inputs, and when nothing is stored it MUST ask for all five. Chosen defaults are recorded in the ICP revision's extra keys. (D134) (D153) (D168)
+- 3.68. After intake the skill MUST run a forced-choice clarification of 1 to 3 rounds, at most 15 questions per run. A decision question offers 2-4 lettered options with exactly one expert default; "default" delegates it; an invalid or ambiguous answer is re-asked once, then the expert default is applied, recorded OPEN in the ICP revision, and the run continues (the summary shows the open count). Each OPEN item is stored as `open_questions: [{id: "Q<n>", default_applied: "<option letter>", reason: <string>}]`; `profile set` does not validate extras. (D135) (D136) (D167)
+- 3.69. Clarification answers MUST be stored as a new ICP revision before discovery. The ICP revision carries region, goal, target_type, open_questions and recorded defaults as additional keys; `profile set` validates D107's six required fields and preserves additional keys. (D136) (D143) (D153) (D168)
+- 3.70. Target type MUST be `organization` or `person`, chosen at intake, passed to discovery as `--target-type`, stored lowercase on each prospect (migration default NULL), and included in export. This amends §2's prospects row: target_type TEXT NULL with a user_version bump. (D137) (D154)
+- 3.71. A run MUST write `dossier-index.md` and one `dossier-<prospect-id>.md` for EVERY prospect discovered in this run's batch under `artifacts/YYYY-MM-DD/`. Each dossier has fixed sections in order: identity, location and size (or "unknown"), contact channels with evidence, evidence links, fit score, approach angle, and cold email with a subject. The fit score is 0-5 by the rubric in skill.md. (D125) (D126) (D157) (D169) (D171)
+- 3.72. Every contact address MUST appear verbatim in a stored fetched source with its source id and URL recorded, or come from a discovery adapter result with tool and query recorded. The address provenance check is enforced at `draft add` (3.91) and reviewed by the agent when the dossier is written; the skill MUST NOT invent, guess, or pattern-generate an address. (D131) (D156) (D173)
+- 3.73. The cold-email topic MUST derive from the prospect's public work and the intake goal; the user overrides it conversationally, the procedure lives in skill.md, and derivation is a manual check. (D138) (D164)
+- 3.74. Each dossier's cold email MUST be handed to `draft add` when the prospect has an address, unless the evidence check refuses a body URL, the address is suppressed, or the address is invalid (base §4 row, exit 2 caught by the run); a refusal is recorded in the dossier with its reason and never aborts the run. Approval, throttle, and suppression rules are unchanged. (D140) (D143) (D155) (D173)
+- 3.75. Discovery MUST continue until the requested batch is met, no further sources can be found, or the budget is exhausted. On source exhaustion it MUST print `sources exhausted; further searching would be a fool's errand`, deliver existing dossiers, list unresolved prospects under the index's "Manual contacts", and report `RUN STATUS: partial (exit 1)`. On budget exhaustion it MUST print `budget exhausted; delivering partial dossiers`, finish the in-flight prospect, deliver partial dossiers, list unresolved prospects under Manual contacts as well, and report the same status line; budget takes precedence in the message when both apply. (D133) (D159) (D152) (D174) (D177)
+- 3.76. FlareSolverr is config-gated and opportunistic. When it is configured but unreachable, the run MUST warn once and skip the challenged source. This corrects base rule 3.64 for this case; a disabled solver keeps AC-87's exit 2. (D132) (D148)
+- 3.77. Progress MUST print one line per prospect and end with a summary; `--json` keeps the fixed envelope. (D141) (manual)
+- 3.78. The run budget MUST be `max(600 s, 40 s × N)` where N is the requested batch size, overridable by the `run_budget_s` config key (env `OUTBOUND_RUN_BUDGET`); the budget is a ceiling, not a guaranteed duration, and no `--budget` flag ships because no engine action owns the run. (D142) (D152) (D174)
+- 3.79. Contact data is the prospect address in the vault plus the dossier MDs under artifacts. Base 3.49 applies: purge deletes both, and export covers the vault record. (D129) (D130) (D149) (D170)
+- 3.80. `draft prepare` MUST add a labeled "Prospect identity and contacts" subsection inside the existing "## Profile evidence" section, leaving §5.3's order unchanged. (D143) (D161)
+- 3.81. `discover` MUST accept the intake answers as the query and `--target-type`; the prospect object in `--json` output gains target_type, the only new field in discover's prospect object; queue show's dossier reference is prose, not JSON. (D137) (D143) (D154) (D175)
+- 3.82. `queue --show` MUST display the To: address and the dossier reference, resolved by globbing `<artifacts_dir>/*/dossier-<prospect-id>.md` in the configured artifacts directory and printing the newest match, or `none`. (D143) (D158) (D172) (D179)
+- 3.83. The release carrying this amendment MUST be outbound-agent version 0.4.0, its product version and the next after 0.3.0 in the existing CHANGELOG.md. The "Skill version" header field tracks the spec-authoring skill and is not the product version. (D144) (D147)
+- 3.84. The feature disposition is final: ADD intake, clarification, dossiers, the contact-evidence rule, and the draft hand-off; MODIFY the four commands above plus `draft add` (address provenance); REMOVE nothing; the human gates, throttle, suppression, and body-URL evidence rules are unchanged. (D143) (D176) (manual)
+- 3.85. The default batch size MUST be 10 prospects per run and MUST be overridable with `discover --limit`. (D127) (D154)
+- 3.86. The delivery surface MUST stay the CLI plus agent behavior; no web UI is in scope. (D139) (manual)
+- 3.87. Ownership map: agent-owned (manual ACs) are intake, clarification, dossier narrative, angle and cold-email writing, progress lines, and budget enforcement (AC-88, AC-89, AC-91, AC-94, AC-96, AC-99, AC-102, AC-104, AC-106, AC-107). Engine-owned (pytest) are the ICP revision, address provenance, hand-off refusals, solver paths, config parsing, export/purge, and the extended fields (AC-90, AC-92, AC-93, AC-95, AC-97, AC-98, AC-100, AC-101, AC-103, AC-105, AC-108). Agent procedures MUST be documented in skill.md. (D150) (D173) (D182)
+- 3.88. No new CLI action is added. Existing action shapes are extended by named fields only: discover's target_type, queue show's prose dossier reference, and draft prepare's profile subsection. Intake and clarification emit no engine output. (D162) (manual)
+- 3.89. Every dossier evidence fetch MUST go through the guarded fetcher or reuse a stored source, and untrusted page text in a dossier MUST be delimited as data per 3.23. (D163) (manual)
+- 3.90. The §6 locked-decisions index covers the base revision only; Amendment 1 entries are not indexed there. (D165) (manual)
+- 3.91. `draft add` MUST refuse a prospect address that has neither a stored-source match nor adapter provenance (tool and query), exiting 2 with the missing provenance named; the run records the refusal and continues. (D156) (D173)
+
+### 11.2 Acceptance criteria (appended)
+
+- AC-88. With no context, a dossier request's first output is the intake request for missing inputs, and `queue --list` on an empty vault triggers no intake. (D134) (D151) (manual)
+- AC-89. The clarification caps at 3 rounds and 15 questions; every decision question has 2-4 options and exactly one expert default; "default" delegates; an invalid answer is re-asked once, then defaulted and recorded OPEN. (D135) (D136) (D167) (manual)
+- AC-90. Intake answers produce a new stored ICP revision before discovery with region, goal and target_type present, and `profile set` preserves extra keys beside the six required fields. (D136) (D153) (D168)
+- AC-91. A run writes dossier-index.md and one dossier per prospect with every D126 field; unknown location or size is "unknown"; the fit score is an integer 0-5. (D125) (D126) (D157) (D169) (D171) (manual)
+- AC-92. `draft add` accepts an address found in a stored source or carrying adapter provenance and refuses a fabricated one with exit 2. (D131) (D156) (D173)
+- AC-93. A cold email with a usable address becomes a queued draft and one without an address does not; a refused, suppressed, or invalid address produces no draft and is recorded by the run. (D140) (D155) (D173)
+- AC-94. Exhausted sources stop the search with the fool's-errand line, a Manual contacts section, and `RUN STATUS: partial (exit 1)`. (D133) (D159) (D177) (manual)
+- AC-95. With a challenge fixture and an unreachable solver the source is skipped with one warning and the run continues; with the solver disabled AC-87's exit 2 holds. (D132) (D148)
+- AC-96. The budget is `max(600 s, 40 s x N)`: 10 prospects give 600 s and 50 give 2000 s; `run_budget_s`/`OUTBOUND_RUN_BUDGET` override the formula and asserts `RUN STATUS: partial (exit 1)` on exhaustion. (D142) (D152) (D174) (D177) (manual)
+- AC-97. The release version is 0.4.0, checked separately from the regression below. (D144) (D147)
+- AC-98. `--target-type` accepts organization or person, rejects anything else with exit 2, and the stored value appears in export and discover's JSON. (D154)
+- AC-99. Progress prints one line per prospect and ends with a summary. (D141) (manual)
+- AC-100. The vault address survives export and is removed by purge, and the dossier MDs are removed by purge too (base 3.49). (D149) (D170)
+- AC-101. `draft prepare` shows the Prospect identity and contacts subsection inside Profile evidence with §5.3's order unchanged; `queue --show` shows To: and the newest matching dossier or `none`. (D158) (D161) (D172)
+- AC-102. The cold-email topic follows the prospect and goal; a conversational override changes it. (D138) (D164) (manual)
+- AC-103. `discover` with no `--limit` admits 10 results; `--limit N` overrides it. (D127) (D154)
+- AC-104. No web UI is added. (D139) (manual)
+- AC-105. The full suite is green, plus targeted regression tests for discover, draft prepare, queue --show, ICP revision uniqueness, the URL guard, and both solver paths. (D160)
+- AC-106. A suppression added before dossier writing prevents new contact storage for that prospect, and the dossier records why. (D155) (manual)
+- AC-107. Agent procedures are documented in skill.md and their ACs are marked manual; engine-owned ACs run in pytest. (D150) (manual)
+- AC-108. `run_budget_s` resolves environment over TOML over the formula default. (D174) (D181) (D183)
+
+### 11.3 Design conventions (appended)
+
+- DC-8. Dossiers are agent-written MD artifacts; the queued draft remains the sendable piece. (D140)
+- DC-9. Contact addresses are evidence: cite the URL, never guess. (D131)
+
+### 11.4 Performance targets (appended)
+
+- PT-4. A default 10-prospect run completes within the 600 s budget ceiling on the reference host; the budget follows `max(600 s, 40 s x N)` and the clock is injectable in tests. (D142) (D152) (D174)
+
+### 11.5 Configuration surface for this amendment
+
+§5.1 and §5.2 describe the base revision; this table governs the amendment. (D181) (D182)
+
+| Key | Default | Environment | Notes | Decision |
+|---|---|---|---|---|
+| `run_budget_s` | empty -> `max(600, 40 x N)` | `OUTBOUND_RUN_BUDGET` | Ceiling for one dossier run; N is the requested batch size | (D174) (D181) |
+| `--target-type` (discover) | unset (NULL) | - | `organization` or `person`, stored lowercase | (D154) (D181) |
+
+### 11.6 Error handling (appended rows)
+
+| Condition | Behavior | Decision |
+|---|---|---|
+| Budget exhausted mid-run | Finish the in-flight prospect, deliver partial dossiers, exit 1 | (D152) (D174) |
+| Sources exhausted below batch | Fool's-errand line, Manual contacts section, exit 1 | (D133) (D159) |
+| Solver configured but unreachable | Warn once, skip the challenged source, continue | (D132) (D148) |
+| Address without provenance | `draft add` refuses with exit 2; the run records it and continues | (D156) (D173) |
+| `draft add` refused (body URL not evidence) | Record the reason in the dossier, continue | (D155) |
+| Recipient suppressed | Skip contact storage and draft, record why | (D155) |

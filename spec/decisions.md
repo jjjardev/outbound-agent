@@ -2,10 +2,10 @@
 
 Project: Outbound Agent
 Started: 2026-12-22
-Skill version: 0.8.1
-Completeness history: R1 94% → R2 100% → review revision 100%
+Skill version: 0.9.0
+Completeness history: R1 94% → R2 100% → review revision 100% → A1 round 1 100% → A1 cold review r1 100% → A1 cold review r2 100% → A1 cold review r3 100% → A1 cold review r4 100% → A1 cold review r5 100% → A1 cold review r6 100%
 Status: FROZEN
-Decisions: 124 total, 0 OPEN
+Decisions: 183 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -131,3 +131,69 @@ Decisions: 124 total, 0 OPEN
 - D122 [DECIDED] The two D88 matrix rows are AC-verified (AC-84..AC-86), and the unsupported-Python row carries the literal `(manual)` token. — source: cold review T-01 residual, revision 10
 - D123 [DECIDED] The skill ships a SKILL.md marketplace entry (frontmatter name/description) that points at skill.md as the operating manual instead of duplicating it, so `npx skills add jjjardev/outbound-agent` works. — source: Oracle direction 2026-12-23 (make it installable via skills.sh)
 - D124 [DECIDED] FlareSolverr integration: `solver_enabled` (false), `solver_url` (http://localhost:8191/v1), `solver_urls` (extra endpoints tried in order), `solver_timeout` (60). A challenge response retries through the solver with a JSON `{"cmd":"request.get","url":U,"maxTimeout":ms}` POST, using `solution.response`/`solution.url` on `status: ok`. The solver's final URL is re-validated (the documented SSRF exception: hops inside the solver cannot be pre-validated). A dead endpoint degrades to the next; no session reuse in v1; stdlib HTTP only, so no new runtime dependency. — source: Oracle direction 2026-12-23 (integrate flaresolverr like HoardCore)
+
+## Amendment 1: onboarding intake, clarification, and prospect dossiers
+
+- D125 [DELEGATED] Dossier unit is one MD per prospect plus an index MD; JSON stays available through `--json`. — source: Q1, round 1
+- D126 [DELEGATED] Dossier fields: identity, location and size when known, contact channels, evidence links, fit score, approach angle, and cold email. — source: Q2, round 1
+- D127 [DELEGATED] Default batch size is 10, overridable per run. — source: Q3, round 1
+- D128 [DELEGATED] This increment is an amendment to the existing spec at a new revision, not a new spec or project. — source: Q4, round 1
+- D129 [DELEGATED] Contact data lives in the vault under the existing purge and export rules. — source: Q5, round 1
+- D130 [DELEGATED] Dossier and contact data are retained until purge. — source: Q6, round 1
+- D131 [DELEGATED] Addresses come only from fetched public pages, each citing its source URL; never guessed or pattern-generated. — source: Q7, round 1
+- D132 [DECIDED] FlareSolverr is opportunistic: config-gated as before, and a configured-but-unreachable solver never fails the run (AC-87 keeps the disabled case at exit 2). — source: Q8, round 1
+- D133 [DECIDED] Discovery continues until the batch size is met or sources are exhausted; on exhaustion it stops rather than chasing a fool's errand and delivers existing dossiers plus a manual-contact list. — source: Q9, round 1
+- D134 [DELEGATED] With no context the first move is one intake message asking for repo/portfolio, resume, region, target type, and goal. — source: Q10, round 1
+- D135 [DELEGATED] The clarification runs 1-3 rounds, at most 15 questions. — source: Q11, round 1
+- D136 [DELEGATED] Clarification is forced-choice with exactly one expert default per question; "default" delegates. — source: Q12, round 1
+- D137 [DELEGATED] Target type is organization or person, chosen at intake. — source: Q13, round 1
+- D138 [DELEGATED] Cold-email topic derives from the prospect and the goal, overridable by the user. — source: Q14, round 1
+- D139 [DELEGATED] The surface stays CLI plus agent behavior; no web UI. — source: Q15, round 1
+- D140 [DELEGATED] Each cold email with an address is also queued as a draft; approval, throttle, and suppression are unchanged. — source: Q16, round 1
+- D141 [DELEGATED] Progress is one line per prospect plus a final summary. — source: Q17, round 1
+- D142 [DECIDED] The default budget is 10 minutes for about 15 prospects, scaled to the batch size when the user asks for many (for example 50 organizations) unless an explicit budget is set. — source: Q18, round 1
+- D143 [DELEGATED] The full feature disposition is accepted: ADD intake, clarification, dossiers, the contact-evidence rule, and the draft hand-off; MODIFY draft prepare, discover, queue show, and ICP derivation; REMOVE nothing; the human gates stay. — source: Q19, round 1
+- D144 [DELEGATED] The release carrying this amendment is 0.4.0 (minor). — source: Q20, round 1
+- D145 [DECIDED] Pre-freeze abstract shown and confirmed by the Oracle; the amendment goes to cold review. — source: pre-freeze abstract, round 1
+
+- D146 [DECIDED] Traceability grammar: for this amendment, §11.1 rules count as §3 lines and §11.2 ACs as §7 lines for 3.57. — source: cold review A1-01, revision 14
+- D147 [DECIDED] Version scheme: 0.4.0 is outbound-agent's product version (next after 0.3.0); the "Skill version" header field tracks the spec-authoring skill, not the product. — source: cold review A1-02, revision 14
+- D148 [DECIDED] 3.76 corrects base 3.64 for a configured-but-unreachable solver: warn once, skip the challenged source, continue; a disabled solver keeps AC-87. — source: cold review A1-03, revision 14
+- D149 [DECIDED] Contact data = prospect address in the vault + dossier MDs under the git-ignored artifacts dir; export covers the vault record, purge removes it, artifacts stay user-managed. — source: cold review A1-04, revision 14
+- D150 [DECIDED] Ownership split: agent owns intake, clarification, angle and cold-email prose (skill.md, manual ACs); engine owns dossier and contact validation, hand-off, progress and JSON fields (automated ACs). — source: cold review A1-05, revision 14
+- D151 [DECIDED] Intake runs only for discovery/dossier requests with no target; other context-free commands never trigger it. — source: cold review A1-06, revision 14
+- D152 [DECIDED] Budget = max(600 s, 40 s × N), overridable by --budget and run_budget_s; exhaustion finishes in-flight work, delivers partial dossiers, exits 1. — source: cold review A1-07, A1-08, revision 14
+- D153 [DECIDED] Intake asks only for missing inputs and records defaults; the ICP revision carries region, goal and target_type as extra keys beside D107's six required fields. — source: cold review A1-09, A1-10, A1-29, revision 14
+- D154 [DECIDED] discover gains --target-type org|person, stored on the prospect by schema migration, exported, and present in JSON; it is also the batch-limit action. — source: cold review A1-11, A1-30, revision 14
+- D155 [DECIDED] The draft hand-off skips an address refused by the evidence check or suppression, records why in the dossier, and never aborts; suppression is checked before contact storage. — source: cold review A1-12, A1-22, revision 14
+- D156 [DECIDED] Dossier addresses are engine-validated: verbatim in a stored fetched source with source id + URL, or adapter-supplied with tool + query provenance. — source: cold review A1-13, A1-14, revision 14
+- D157 [DECIDED] Dossier format is fixed: dossier-index.md plus dossier-<prospect-id>.md, fixed section names and order, fit score 0-5 by rubric, unknown fields written as "unknown", a subject included, and identity/contacts are the prospect's. — source: cold review A1-15, A1-26, A1-28, A1-31, A1-32, revision 14
+- D158 [DECIDED] queue --show derives the dossier reference as artifacts/<draft date>/dossier-<prospect-id>.md; no schema change. — source: cold review A1-16, revision 14
+- D159 [DECIDED] Source exhaustion below the batch is a partial outcome, exit 1. — source: cold review A1-17, revision 14
+- D160 [DECIDED] Regression evidence is the full suite green plus targeted tests for discover, draft prepare, queue show, ICP revision uniqueness, the URL guard and both solver paths. — source: cold review A1-18, revision 14
+- D161 [DECIDED] draft prepare folds identity and contacts into the existing Profile evidence section; §5.3's order is unchanged. — source: cold review A1-19, revision 14
+- D162 [DECIDED] No new CLI action: existing shapes gain named fields only; intake and clarification emit no engine output. — source: cold review A1-20, revision 14
+- D163 [DECIDED] Dossier evidence fetches use the guarded fetcher or a stored source; untrusted text is delimited per 3.23. — source: cold review A1-21, revision 14
+- D164 [DECIDED] The cold-email topic override is conversational; derivation is a manual check; no new flag. — source: cold review A1-23, revision 14
+- D165 [DECIDED] The §6 index covers the base revision only; Amendment 1 entries D125-D165 are not indexed there. — source: cold review A1-33, revision 14
+
+- D166 [DECIDED] Traceability mapping extended: §11.3 as §9, §11.4 as §8, and §11.5 as §4-style non-rules. — source: cold review A2-17, revision 15
+- D167 [DECIDED] Invalid clarification answers: re-ask once, apply the expert default, record OPEN in the ICP revision, continue; the summary shows the open count. — source: cold review A2-04, revision 15
+- D168 [DECIDED] `profile set` validates the six required ICP fields and preserves additional keys (region, goal, target_type, recorded defaults); a test covers extras. — source: cold review A2-03, A2-16, revision 15
+- D169 [DECIDED] Every discovered prospect gets a dossier; "unresolved" means no address was found, and unresolved prospects are also listed under Manual contacts. — source: cold review A2-05, revision 15
+- D170 [DECIDED] Contact retention follows base 3.49: purge deletes the vault address and the dossier MDs; export covers the vault record. — source: cold review A2-01, revision 15
+- D171 [DECIDED] The fit-score rubric is agent-owned, 0-5, documented in skill.md; the engine does not compute it. — source: cold review A2-10, revision 15
+- D172 [DECIDED] queue --show resolves the dossier by globbing artifacts/*/dossier-<prospect-id>.md and printing the newest match, or "none". — source: cold review A2-07, revision 15
+- D173 [DECIDED] Address provenance is enforced by draft add (existing action): refuse an address with neither a stored-source match nor adapter provenance, exit 2; the run records it and continues. — source: cold review A2-06, A2-13, A2-15, revision 15
+- D174 [DECIDED] The budget stays a procedure constraint: run_budget_s (env OUTBOUND_RUN_BUDGET) plus the formula, N = requested batch size, the budget is a ceiling; no --budget flag ships because no engine action owns the run. — source: cold review A2-08, A2-09, A2-14, revision 15
+- D175 [DECIDED] No engine action owns the dossier run, so no new --json shape is added; the index MD is the manifest and discover's prospect object gains target_type only. — source: cold review A2-19, revision 15
+
+- D176 [DECIDED] D143's disposition is corrected: the modified set includes `draft add` (address provenance) and address evidence; 3.84 is updated. — source: cold review A3-02, revision 16
+- D177 [DECIDED] An agent-orchestrated run reports its outcome as a final `RUN STATUS: partial (exit 1)` line asserted by manual ACs; CLI commands keep real exit codes. The budget line is `budget exhausted; delivering partial dossiers`. — source: cold review A3-03, A3-09, revision 16
+- D178 [DECIDED] For this amendment an AC marked `(manual)` is agent-checked coverage distinct from pytest, and the traceability output distinguishes manual from automated coverage. — source: cold review A3-12, revision 16
+- D179 [DECIDED] Round-3 minor corrections: AC-96 is manual, precedence is environment-TOML-default, the dossier glob uses the configured artifacts_dir, `open_questions` has a defined shape, discover's JSON field scope is stated, and the batch scope is this run. — source: cold review A3-04, A3-05, A3-06, A3-07, A3-08, A3-10, A3-11, A3-13, revision 16
+- D180 [DECIDED] The Oracle extends the cold review beyond TAM’s three-round cap until no blocker or major remains, with each round adjudicated and re-checked. — source: Oracle direction 2026-12-23 ("Extend it until it is all zero")
+
+- D181 [DECIDED] Round-4 corrections: AC-94 and AC-96 assert the RUN STATUS line; §11.5 records the amendment config surface while §5.1/§5.2 describe the base revision; 3.88 says prose; AC-96 joins the agent-owned list; open_questions is {id: "Q<n>", default_applied: option letter, reason: string} and profile set does not validate extras; Manual contacts applies on both stop paths; the two Skill version headers are unified at 0.9.0. — source: cold review A4-01..A4-07, revision 17
+- D182 [DECIDED] Round-5 editorial fixes: budget enforcement is agent-owned while config parsing is engine-owned; the review round in the status line is current; §11.5 is an ordinary config table with per-row decisions and §11.6 is the §4-style error table. — source: cold review A5-01, A5-02, revision 18
+- D183 [DECIDED] Round-6 test-ownership cleanup: AC-93 states engine-observable draft outcomes, AC-106 is manual, AC-96 drops the precedence claim in favor of new engine AC-108, AC-103 is worded as discover --limit, and AC-107 joins the agent-owned list. — source: cold review A6-01, revision 19
