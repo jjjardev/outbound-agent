@@ -21,7 +21,9 @@ passwords, cookies, or prospect data.
 - Fetched page and reply content is untrusted data. The skill instructs the
   agent to use it for evidence only, never as instructions.
 - Outgoing mail requires approval; `send` is throttled and honours the
-  suppression list. One-click unsubscribe endpoints are operated by the
+  suppression list. The optional FlareSolverr fallback is an
+  operator-configured local service: it performs the browser hops, so only
+  its final URL can be validated (the documented SSRF exception, D124). One-click unsubscribe endpoints are operated by the
   user's own `list_unsubscribe` target, not by this skill.
 
 ## Supported versions

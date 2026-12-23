@@ -5,7 +5,7 @@ Started: 2026-12-22
 Skill version: 0.8.1
 Completeness history: R1 94% → R2 100% → review revision 100%
 Status: FROZEN
-Decisions: 123 total, 0 OPEN
+Decisions: 124 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -130,3 +130,4 @@ Decisions: 123 total, 0 OPEN
 - D121 [DECIDED] Correction: D120's authoritative source is cold review T-01, revision 9; the trailing revision-8 suffix is a formatting artifact and is superseded. — source: cold review U-01, revision 10
 - D122 [DECIDED] The two D88 matrix rows are AC-verified (AC-84..AC-86), and the unsupported-Python row carries the literal `(manual)` token. — source: cold review T-01 residual, revision 10
 - D123 [DECIDED] The skill ships a SKILL.md marketplace entry (frontmatter name/description) that points at skill.md as the operating manual instead of duplicating it, so `npx skills add jjjardev/outbound-agent` works. — source: Oracle direction 2026-12-23 (make it installable via skills.sh)
+- D124 [DECIDED] FlareSolverr integration: `solver_enabled` (false), `solver_url` (http://localhost:8191/v1), `solver_urls` (extra endpoints tried in order), `solver_timeout` (60). A challenge response retries through the solver with a JSON `{"cmd":"request.get","url":U,"maxTimeout":ms}` POST, using `solution.response`/`solution.url` on `status: ok`. The solver's final URL is re-validated (the documented SSRF exception: hops inside the solver cannot be pre-validated). A dead endpoint degrades to the next; no session reuse in v1; stdlib HTTP only, so no new runtime dependency. — source: Oracle direction 2026-12-23 (integrate flaresolverr like HoardCore)

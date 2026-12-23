@@ -9,6 +9,11 @@ Keep a Changelog; versioning is semantic.
 - `SKILL.md` marketplace entry, so the skill installs with
   `npx skills add jjjardev/outbound-agent` (spec D123).
 
+### Added
+- FlareSolverr fallback for challenge pages (D124): config-gated
+  (`solver_enabled`, `solver_url`, `solver_urls`, `solver_timeout`), endpoint
+  fallback, and the solver's final URL re-validated by the URL guard.
+
 ### Fixed
 - The URL guard now resolves once, validates every address, and pins the
   validated address for the connection (no rebinding window), with local

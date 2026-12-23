@@ -3,8 +3,8 @@
 | Artifact | Portable CLI-native agent skill for developer outbound: prospect discovery, research, pitch drafting, harness approval, throttled send, reply triage, calendar coordination |
 |---|---|
 | Date | 2026-12-22 |
-| Status | FROZEN (revision 11) |
-| Decisions | 123 (D1 to D123), 0 OPEN |
+| Status | FROZEN (revision 12) |
+| Decisions | 124 (D1 to D124), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -148,6 +148,11 @@ Files and directories:
 3.57. A rule is a normative line in §1-§5 or §9 matching the verifier's pattern (`<n>.<n>.` or `- (G|NG|AC|PT|DC)-<n>.`) with a `(D<n>)` citation; AC lines in §7 are coverage, not rules. A rule is covered when an AC cites one of its decision numbers, or when it carries `(manual)` after the citation (hands-on-only verification). Rule 3.23 carries `(manual)` for the agent's non-execution of injected text (AC-13 tests only the artifact delimiter); table rows in §2 and §4 are not rules, and each §4 row is verified by an AC citing its decision or is marked `(manual)` in the row itself. (D57) (D79) (D106) (D111) (D112) (D117) (D120)
 3.58. Minors deferred at the review cap MUST be recorded with their reasons before the freeze. (D91) (manual)
 3.60. The skill MUST ship a SKILL.md marketplace entry with frontmatter name and description, and it MUST point at skill.md as the operating manual rather than duplicate it. (D123)
+3.61. A fetch MUST treat HTTP 403, 429, or 503, or a known interstitial marker, as a challenge and, when `solver_enabled`, retry through the configured solver endpoints in order. (D124)
+3.62. The solver request MUST be the JSON POST `{"cmd":"request.get","url":<url>,"maxTimeout":<solver_timeout*1000>}` and MUST use `solution.response` and `solution.url` only from a `status: ok` response. (D124)
+3.63. The solver's final URL MUST be validated by the URL guard before its content is stored; hops inside the solver cannot be pre-validated, and that is the documented exception. (D124)
+3.64. A dead or erroring solver endpoint MUST degrade to the next configured one and, if all fail, MUST raise a clear error naming the endpoints. (D124)
+3.65. `solver_enabled` MUST default to false, and enabling it MUST NOT change behavior for unchallenged pages. (D124)
 
 ## 4. Error-Handling Matrix
 
@@ -226,6 +231,8 @@ The shipped `outbound.toml` template is normative and its values are the code de
 | `discovery_tool` / `discovery_timeout_s` | empty / `60` | `OUTBOUND_DISCOVERY_TOOL` / `OUTBOUND_DISCOVERY_TIMEOUT` | no |
 | `mx_check` | `false` | `OUTBOUND_MX_CHECK` | no |
 | `max_source_bytes` | `5000000` | `OUTBOUND_MAX_SOURCE_BYTES` | no |
+| `solver_enabled` / `solver_timeout` | `false` / `60` | `OUTBOUND_SOLVER_ENABLED` / `OUTBOUND_SOLVER_TIMEOUT` | no |
+| `solver_url` / `solver_urls` | `http://localhost:8191/v1` / empty | `OUTBOUND_SOLVER_URL` / `OUTBOUND_SOLVER_URLS` | no |
 | `smtp_tls` / `imap_ssl` / `tls_verify` | `starttls` / `true` / `true` | `OUTBOUND_SMTP_TLS` / `OUTBOUND_IMAP_SSL` / `OUTBOUND_TLS_VERIFY` | no |
 | `secret_file` | empty | `OUTBOUND_SECRET_FILE` | no (path only) |
 | `list_unsubscribe` | empty | `OUTBOUND_LIST_UNSUBSCRIBE` | no |
@@ -409,6 +416,8 @@ One line per decision; full entries live in `spec/decisions.md`.
 - D120 matrix-row acceptance (AC-79..83, manual row)
 - D121 D120 source-suffix correction
 - D122 the D88 rows are AC-verified; literal manual token
+- D123 SKILL.md marketplace entry
+- D124 FlareSolverr solver integration
 
 ## 7. Acceptance Criteria
 
@@ -498,6 +507,7 @@ One line per decision; full entries live in `spec/decisions.md`.
 - AC-84. An invalid address is skipped with a warning at ingest. (D88) (D122)
 - AC-85. An invalid address exits 2 at queue time. (D88) (D122)
 - AC-86. An MX lookup failure with `mx_check` on warns and continues. (D88) (D122)
+- AC-87. A challenge fixture with the solver enabled is fetched through the fake solver and stored, and with the solver disabled it exits 2 with a clear message. (D124)
 
 ## 8. Performance Targets
 

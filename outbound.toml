@@ -32,3 +32,10 @@ discovery_tool = ""
 discovery_timeout_s = 60
 mx_check = false
 max_source_bytes = 5000000
+
+# FlareSolverr fallback for challenge pages (HoardCore-style, D124).
+# The solver's final URL is re-validated; hops inside it cannot be.
+solver_enabled = false
+solver_url = "http://localhost:8191/v1"
+solver_urls = ""            # extra endpoints, comma/space separated
+solver_timeout = 60

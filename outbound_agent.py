@@ -25,7 +25,7 @@ import urllib.parse
 from pathlib import Path
 from typing import ClassVar
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SCHEMA_VERSION = 1
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",
@@ -196,8 +196,81 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
-def fetch_url(url: str, max_bytes: int = 5_000_000, timeout: int = 30):
-    """Guarded GET with the validated address pinned. Returns (final_url, bytes)."""
+CHALLENGE_MARKERS = ("just a moment", "cf-challenge", "attention required",
+                     "checking your browser", "cloudflare")
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _looks_challenged(status: int, body: bytes) -> bool:
+    if status in (403, 429, 503):
+        return True
+    head = body[:4000].decode("utf-8", "replace").lower()
+    return any(marker in head for marker in CHALLENGE_MARKERS)
+
+
+def _solver_endpoints(config) -> list[str]:
+    if config is None or not _truthy(config.get("solver_enabled", False)):
+        return []
+    urls = [str(config.get("solver_url") or "http://localhost:8191/v1")]
+    urls += [u for u in re.split(r"[,\s]+", str(config.get("solver_urls") or "")) if u]
+    return list(dict.fromkeys(urls))
+
+
+def _solve(url: str, endpoint: str, timeout: int) -> tuple[str, bytes]:
+    """One FlareSolverr request.get call (stdlib HTTP, no session reuse)."""
+    parts = urllib.parse.urlsplit(endpoint)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise OutboundError(f"invalid solver endpoint {endpoint!r}")
+    payload = json.dumps({"cmd": "request.get", "url": url,
+                          "maxTimeout": int(timeout * 1000)}).encode("utf-8")
+    cls = (http.client.HTTPSConnection if parts.scheme == "https"
+           else http.client.HTTPConnection)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    conn = cls(parts.hostname, port, timeout=timeout + 5)
+    try:
+        conn.request("POST", parts.path or "/", body=payload,
+                     headers={"Content-Type": "application/json"})
+        raw = conn.getresponse().read()
+    except (OSError, http.client.HTTPException) as exc:
+        raise OutboundError(f"solver {endpoint} unreachable: {exc}")
+    finally:
+        conn.close()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise OutboundError(f"solver {endpoint} returned non-JSON")
+    if data.get("status") != "ok":
+        raise OutboundError(
+            f"solver {endpoint}: {data.get('message') or data.get('status')}")
+    solution = data.get("solution") or {}
+    final = solution.get("url") or url
+    # The documented SSRF exception (D124): hops happen inside the solver,
+    # so only its final URL can be validated.
+    check_url(final)
+    return final, (solution.get("response") or "").encode("utf-8")
+
+
+def _fetch_via_solver(url: str, config, timeout: int) -> tuple[str, bytes]:
+    errors = []
+    for endpoint in _solver_endpoints(config):
+        try:
+            return _solve(url, endpoint, int(config.get("solver_timeout", 60) or 60))
+        except OutboundError as exc:
+            errors.append(str(exc))
+    raise OutboundError("no solver endpoint succeeded: " + "; ".join(errors))
+
+
+def fetch_url(url: str, max_bytes: int = 5_000_000, timeout: int = 30,
+              config=None):
+    """Guarded GET with the validated address pinned. Returns (final_url, bytes).
+
+    A challenge response retries through the configured solver endpoints when
+    `solver_enabled` (D124)."""
     for _hop in range(_MAX_REDIRECTS + 1):
         if not isinstance(url, str) or not url.strip():
             raise OutboundError("URL must not be empty")
@@ -224,12 +297,18 @@ def fetch_url(url: str, max_bytes: int = 5_000_000, timeout: int = 30):
                     raise OutboundError(f"redirect without Location from {url!r}")
                 url = urllib.parse.urljoin(url, location)
                 continue
-            if resp.status >= 400:
-                raise OutboundError(f"fetch failed for {url!r}: HTTP {resp.status}")
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:
                 raise OutboundError(
                     f"response exceeds max_source_bytes ({max_bytes})")
+            if _looks_challenged(resp.status, data):
+                if not _solver_endpoints(config):
+                    raise OutboundError(
+                        f"fetch for {url!r} hit a challenge (HTTP {resp.status}); "
+                        f"set solver_enabled=true to solve it")
+                return _fetch_via_solver(url, config, timeout)
+            if resp.status >= 400:
+                raise OutboundError(f"fetch failed for {url!r}: HTTP {resp.status}")
             return url, data
         except (OSError, http.client.HTTPException) as exc:
             raise OutboundError(f"fetch failed for {url!r}: {exc}")
@@ -281,6 +360,9 @@ class Config:
         "followup_delay_bd": "OUTBOUND_FOLLOWUP_DELAY_BD",
         "max_source_bytes": "OUTBOUND_MAX_SOURCE_BYTES",
         "secret_file": "OUTBOUND_SECRET_FILE", "mx_check": "OUTBOUND_MX_CHECK",
+        "solver_enabled": "OUTBOUND_SOLVER_ENABLED",
+        "solver_timeout": "OUTBOUND_SOLVER_TIMEOUT",
+        "solver_url": "OUTBOUND_SOLVER_URL", "solver_urls": "OUTBOUND_SOLVER_URLS",
     }
     DEFAULTS_TEXT: ClassVar[str] = (
         '# outbound-agent config (created by first run)\n'
@@ -497,7 +579,7 @@ class SourceIngestor:
     def ingest_url(self, url: str) -> int:
         """Guarded fetch (per-hop SSRF validation, D45); store hash + provenance."""
         cap = int(self.config.get("max_source_bytes", 5_000_000) or 5_000_000)
-        final, data = fetch_url(url, max_bytes=cap)
+        final, data = fetch_url(url, max_bytes=cap, config=self.config)
         return self._store(final, "portfolio", data,
                            data.decode("utf-8", "replace"),
                            {"requested": url})
@@ -715,7 +797,7 @@ class Researcher:
         cap = int(self.config.get("max_source_bytes", 5_000_000) or 5_000_000)
         lines, links = [], []
         for u in urls:
-            final, data = fetch_url(u, max_bytes=cap)
+            final, data = fetch_url(u, max_bytes=cap, config=self.config)
             text = data.decode("utf-8", "replace")
             cur = conn.execute(
                 "INSERT INTO sources (origin, kind, content_sha256, fetched_at, "

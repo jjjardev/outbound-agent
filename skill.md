@@ -74,6 +74,7 @@ The shipped template is normative; grouped by concern:
 - Secrets: `secret_file` (a `0600` KEY=VALUE file outside the repo holding `OUTBOUND_SMTP_PASSWORD` / `OUTBOUND_IMAP_PASSWORD`)
 - Discovery: `discovery_tool`, `discovery_timeout_s`
 - Network: `tls_verify`, `mx_check`, `max_source_bytes`
+- Solver: `solver_enabled` false, `solver_url` (`http://localhost:8191/v1`), `solver_urls`, `solver_timeout` 60 - FlareSolverr is tried on a challenge page, and its final URL is re-validated (D124)
 Precedence: CLI flag > environment (`OUTBOUND_*`) > TOML > default. (D52)
 
 ## Workflow
