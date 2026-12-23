@@ -15,18 +15,20 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import ssl
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
 from typing import ClassVar
 
-VERSION = "0.4.0"
-SCHEMA_VERSION = 2
+VERSION = "0.5.0"
+SCHEMA_VERSION = 3
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",
            "not-now", "not-interested", "unsubscribe", "bounce", "other")
@@ -119,11 +121,34 @@ MIGRATIONS = {
     2: """
     ALTER TABLE prospects ADD COLUMN target_type TEXT;
     """,
+    # Amendment 2 (3.105/3.126/D211/D242/D253): pasted threads and the
+    # replies-row link to their latest inbound message.
+    3: """
+    CREATE TABLE threads (
+        id INTEGER PRIMARY KEY, prospect_id INTEGER REFERENCES prospects (id),
+        subject TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE thread_messages (
+        id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL REFERENCES threads (id),
+        message_id TEXT UNIQUE, normalized_hash TEXT, proposed_intent TEXT,
+        proposed_confidence REAL, from_addr TEXT, date TEXT, subject TEXT,
+        body_text TEXT, raw_text TEXT, position INTEGER NOT NULL,
+        created_at TEXT NOT NULL, UNIQUE (thread_id, position));
+    CREATE INDEX thread_messages_hash ON thread_messages (thread_id, normalized_hash);
+    ALTER TABLE replies ADD COLUMN thread_message_id INTEGER REFERENCES thread_messages (id);
+    CREATE UNIQUE INDEX replies_thread_message ON replies (thread_message_id);
+    """,
 }
 
 
 class OutboundError(Exception):
-    """Usage, config, or hard error: exit 2."""
+    """Usage, config, or hard error: exit 2.
+
+    `code` is the envelope error slug (§12.7 uses `no_inbound_message`).
+    """
+
+    def __init__(self, message: str, code: str = "error"):
+        super().__init__(message)
+        self.code = code
 
 
 def _now() -> str:
@@ -372,6 +397,248 @@ def resolve_run_budget(config, batch_size: int) -> int:
     return run_budget_default(batch_size)
 
 
+# --- Amendment 2 helpers (D219/D232/D243/D250/D255/D256/D261/D266) ---------
+
+THREAD_HEADERS = ("from", "date", "subject", "message-id", "to", "cc")
+_HEADER_RE = re.compile(r"^([A-Za-z][A-Za-z-]*):\s?(.*)$")
+_ADDR_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _valid_email(value: str) -> bool:
+    return bool(_ADDR_RE.match((value or "").strip()))
+
+
+def _company_slug(company: str) -> str:
+    """D219: lowercase, non-alphanumerics to `-`, stripped, max 40, else company."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (company or "").lower()).strip("-")[:40]
+    return slug or "company"
+
+
+def _derive_company(addr: str) -> str:
+    """D250: drop the TLD, then a multi-label suffix, then take the last label."""
+    domain = (addr or "").rsplit("@", 1)[-1].lower()
+    labels = domain.split(".")
+    if len(labels) > 1:
+        tld = labels[-1]
+        labels = labels[:-1]
+        if (len(labels) > 1 and labels[-1] in {"co", "com", "org", "net",
+                                              "ac", "gov", "edu"}
+                and len(tld) == 2):
+            labels = labels[:-1]
+    if labels and labels[-1]:
+        return labels[-1].title()
+    return domain.title()
+
+
+def _strip_re_prefix(subject: str) -> str:
+    """D270: strip every leading Re:/Fwd: (case-insensitive) from a subject."""
+    text = subject or ""
+    while True:
+        match = re.match(r"^\s*(?:re|fwd|fw)\s*:\s*", text, re.IGNORECASE)
+        if not match:
+            return text.strip()
+        text = text[match.end():]
+
+
+def _normalize_date(value: str) -> str | None:
+    """RFC 2822 or ISO 8601 -> UTC RFC 3339, or None when unparseable (D232/D243)."""
+    import email.utils
+    from datetime import datetime, timezone
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    dt = None
+    try:
+        dt = email.utils.parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError):
+        dt = None
+    if dt is None:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _message_hash(from_addr: str, date: str, subject: str) -> str:
+    """D239: sha256 over the normalized (From, Date, Subject) triple."""
+    payload = "\n".join(((from_addr or "").strip().lower(),
+                         (date or "").strip(), (subject or "").strip()))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _remainder_hash(text: str) -> str:
+    """D256: sha256 of the remainder with LF endings and trailing space stripped."""
+    normalized = "\n".join(
+        line.rstrip() for line in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+    return hashlib.sha256(normalized.strip("\n").encode("utf-8")).hexdigest()
+
+
+def _untrusted(source: str, text: str) -> str:
+    """One untrusted-data block (D42/3.119)."""
+    return f'<untrusted source="{source}">\n{text}\n</untrusted>'
+
+
+def _untrusted_inline(source: str, text: str) -> str:
+    return f'<untrusted source="{source}">{text}</untrusted>'
+
+
+def _suppression_match(conn, email: str):
+    """The most specific suppression row for an address: email before domain."""
+    address = (email or "").strip().lower()
+    if "@" not in address:
+        return None
+    domain = address.split("@", 1)[1]
+    rows = conn.execute(
+        "SELECT scope, value, reason FROM suppressions ORDER BY id").fetchall()
+    for row in rows:
+        if row["scope"] == "email" and row["value"] == address:
+            return row
+    for row in rows:
+        if row["scope"] == "domain" and (
+                domain == row["value"] or domain.endswith("." + row["value"])):
+            return row
+    return None
+
+
+def _md_to_text(md: str) -> str:
+    """Markdown to plain text for send.md (D215/D249): headings and emphasis
+    stripped, list markers kept, links as `text (url)`."""
+    text = md or ""
+    text = re.sub(r"!\[([^\]]*)\]\(([^)\s]+)\)", r"\1 (\2)", text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", r"\1 (\2)", text)
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"__(.+?)__", r"\1", text)
+    text = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", text)
+    text = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"\1", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"~~(.+?)~~", r"\1", text)
+    return text
+
+
+def _header_name(line: str) -> str | None:
+    match = _HEADER_RE.match(line)
+    if not match:
+        return None
+    name = match.group(1).lower()
+    return name if name in THREAD_HEADERS else None
+
+
+def _block_separator(line: str) -> bool:
+    stripped = line.strip()
+    return (stripped.startswith("-----Original Message-----")
+            or bool(re.fullmatch(r"-{3,}", stripped)))
+
+
+def parse_thread_blocks(text: str):
+    """Split a paste into thread blocks (3.124, D232/D243/D261).
+
+    Returns (blocks, remainder, warnings) where each block is a dict of the
+    recognized headers (lowercase keys), the parsed `from_addr`, the
+    UTC-normalized `date`, the body, and `line` (its first line number).
+    Invalid blocks are not returned; their text joins the remainder.
+    """
+    import email.utils
+    lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    blocks, warnings = [], []
+    remainder = []  # the caller keeps unparsed text; blocks report their span
+    cur = None
+    pending_blank = False
+
+    def new_block(lineno):
+        return {"headers": {}, "body": [], "raw": [], "line": lineno,
+                "in_body": False, "invalid": None}
+
+    def flush():
+        nonlocal cur
+        if cur is None:
+            return
+        block, cur = cur, None
+        headers = block["headers"]
+        raw = "\n".join(block["raw"])
+        if block["invalid"]:
+            warnings.append(
+                f"skipped block at line {block['line']}: {block['invalid']}")
+            remainder.append(raw)
+            return
+        if "from" not in headers or "date" not in headers:
+            missing = [h for h in ("From", "Date") if h.lower() not in headers]
+            warnings.append(
+                f"skipped block at line {block['line']}: missing {', '.join(missing)}")
+            remainder.append(raw)
+            return
+        _name, addr = email.utils.parseaddr(headers["from"])
+        addr = (addr or "").strip().lower()
+        if not _valid_email(addr):
+            warnings.append(
+                f"skipped block at line {block['line']}: invalid From address "
+                f"{headers['from']!r}")
+            remainder.append(raw)
+            return
+        date = _normalize_date(headers["date"])
+        if date is None:
+            warnings.append(
+                f"skipped block at line {block['line']}: invalid Date "
+                f"{headers['date']!r}")
+            remainder.append(raw)
+            return
+        blocks.append({
+            "from_addr": addr, "from_raw": headers["from"], "date": date,
+            "date_raw": headers["date"],
+            "subject": headers.get("subject", ""),
+            "message_id": (headers.get("message-id") or "").strip() or None,
+            "to": headers.get("to", ""), "cc": headers.get("cc", ""),
+            "body": "\n".join(block["body"]).strip("\n"),
+            "line": block["line"],
+        })
+
+    for lineno, line in enumerate(lines, 1):
+        header = _header_name(line)
+        if _block_separator(line):
+            flush()
+            pending_blank = False
+            continue
+        if cur is None:
+            if header:
+                cur = new_block(lineno)
+                cur["headers"][header] = _HEADER_RE.match(line).group(2).strip()
+                cur["raw"].append(line)
+            elif line.strip():
+                remainder.append(line)
+            continue
+        if cur["in_body"] and pending_blank and header:
+            flush()
+            cur = new_block(lineno)
+            cur["headers"][header] = _HEADER_RE.match(line).group(2).strip()
+            cur["raw"].append(line)
+            pending_blank = False
+            continue
+        cur["raw"].append(line)
+        if not cur["in_body"]:
+            if line.strip() == "":
+                cur["in_body"] = True
+                pending_blank = True
+                continue
+            if header:
+                cur["headers"][header] = _HEADER_RE.match(line).group(2).strip()
+                continue
+            cur["invalid"] = "no blank-line separator after the headers"
+            cur["body"].append(line)
+            cur["in_body"] = True
+            continue
+        if line.strip() == "":
+            pending_blank = True
+            cur["body"].append(line)
+            continue
+        pending_blank = False
+        cur["body"].append(line)
+    flush()
+    return blocks, "\n".join(remainder).strip("\n"), warnings
+
+
 class Config:
     """TOML config with CLI > env > TOML > default precedence (D52)."""
 
@@ -392,10 +659,12 @@ class Config:
         "solver_timeout": "OUTBOUND_SOLVER_TIMEOUT",
         "solver_url": "OUTBOUND_SOLVER_URL", "solver_urls": "OUTBOUND_SOLVER_URLS",
         "run_budget_s": "OUTBOUND_RUN_BUDGET",
+        "outbox_dir": "OUTBOUND_OUTBOX",
     }
     DEFAULTS_TEXT: ClassVar[str] = (
         '# outbound-agent config (created by first run)\n'
-        'vault_dir = "outbound_data"\nartifacts_dir = "artifacts"\ntimezone = "UTC"\n'
+        'vault_dir = "outbound_data"\nartifacts_dir = "artifacts"\n'
+        'outbox_dir = "outbox"\ntimezone = "UTC"\n'
         'daily_limit = 20\nhourly_limit = 5\n')
 
     def __init__(self, path: str = DEFAULT_CONFIG):
@@ -477,12 +746,34 @@ class Vault:
             out[row[0]] = conn.execute(f"SELECT COUNT(*) FROM {row[0]}").fetchone()[0]
         return out
 
+    def _thread_messages(self, conn, thread_id: int) -> list[dict]:
+        """Export message shape (3.105/3.129): no internal columns leak."""
+        return [{"message_id": r["message_id"], "from": r["from_addr"],
+                 "date": r["date"], "subject": r["subject"],
+                 "body_text": r["body_text"]}
+                for r in conn.execute(
+                    "SELECT * FROM thread_messages WHERE thread_id = ? "
+                    "ORDER BY position, id", (thread_id,))]
+
+    def _thread_record(self, conn, row, top_level: bool = False) -> dict:
+        if top_level:
+            # D252: unattached threads are named once in the header.
+            return {"thread_id": row["id"], "prospect_id": None,
+                    "subject": row["subject"], "created_at": row["created_at"],
+                    "messages": self._thread_messages(conn, row["id"])}
+        return {"thread_id": row["id"], "prospect_id": row["prospect_id"],
+                "messages": self._thread_messages(conn, row["id"])}
+
     def export_records(self, out: str | None = None) -> dict:
         conn = self.connect()
         header = {
             "tool": "outbound-export/1",
             "suppressions": [dict(r) for r in conn.execute(
                 "SELECT * FROM suppressions ORDER BY id")],
+            "threads": [self._thread_record(conn, r, top_level=True)
+                        for r in conn.execute(
+                            "SELECT * FROM threads WHERE prospect_id IS NULL "
+                            "ORDER BY id")],
         }
 
         def current(kind):
@@ -508,6 +799,9 @@ class Vault:
                 "meetings": [dict(r) for r in conn.execute(
                     "SELECT m.* FROM meetings m JOIN replies r ON r.id = m.reply_id "
                     "WHERE r.prospect_id = ?", (pid,))],
+                "threads": [self._thread_record(conn, r) for r in conn.execute(
+                    "SELECT * FROM threads WHERE prospect_id = ? ORDER BY id",
+                    (pid,))],
             })
         if out:
             tmp = str(out) + ".tmp"
@@ -523,8 +817,9 @@ class Vault:
 
     def purge(self, include_suppressions: bool = False, apply: bool = False) -> dict:
         conn = self.connect()
-        tables = ["meetings", "replies", "sends", "sequences", "drafts",
-                  "research", "prospects", "sources", "profile"]
+        tables = ["meetings", "replies", "thread_messages", "threads", "sends",
+                  "sequences", "drafts", "research", "prospects", "sources",
+                  "profile"]
         counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in tables}
         counts["suppressions"] = conn.execute(
@@ -968,9 +1263,19 @@ class DraftQueue:
             if _canon_url(u) not in evidence:
                 raise OutboundError(
                     f"body cites {u!r}, which is not stored evidence (D43)")
+        # A2-67: tag the thread reply draft so thread.md can select it (D268).
+        context_ref = None
+        thread = conn.execute(
+            "SELECT id, subject FROM threads WHERE prospect_id = ? "
+            "ORDER BY id DESC LIMIT 1", (prospect_id,)).fetchone()
+        if (thread and (thread["subject"] or "").strip()
+                and _strip_re_prefix(subject).lower()
+                == thread["subject"].strip().lower()):
+            context_ref = f"thread:{thread['id']}"
         cur = conn.execute(
-            "INSERT INTO drafts (prospect_id, subject, body_md, status, created_at) "
-            "VALUES (?, ?, ?, 'draft', ?)", (prospect_id, subject, body, _now()))
+            "INSERT INTO drafts (prospect_id, subject, body_md, context_ref, status, "
+            "created_at) VALUES (?, ?, ?, ?, 'draft', ?)",
+            (prospect_id, subject, body, context_ref, _now()))
         conn.execute("UPDATE prospects SET status = 'queued', updated_at = ? "
                      "WHERE id = ?", (_now(), prospect_id))
         conn.commit()
@@ -1442,6 +1747,357 @@ class Mailbox:
         return {"reply": reply_id, "intent": intent, "confidence": conf,
                 "suggested_action": action}
 
+    # --- Amendment 2: thread intake and intent confirmation (3.104-3.126) ---
+
+    def _thread_duplicate(self, conn, block):
+        """An existing thread_message for this block: Message-ID first, then hash (D227)."""
+        if block.get("message_id"):
+            row = conn.execute("SELECT * FROM thread_messages WHERE message_id = ?",
+                               (block["message_id"],)).fetchone()
+            if row:
+                return row
+        digest = _message_hash(block["from_addr"], block["date"], block["subject"])
+        return conn.execute(
+            "SELECT * FROM thread_messages WHERE normalized_hash = ? ORDER BY id LIMIT 1",
+            (digest,)).fetchone()
+
+    def _create_prospect(self, conn, sender: str, person: str,
+                         thread_id: int) -> int:
+        """3.125/D234: the defined prospect record for a pasted sender."""
+        icp = ProfileBuilder(self.vault).current("icp") or {}
+        cur = conn.execute(
+            "INSERT INTO prospects (company, person, email, role, signals_json, "
+            "source_tool, source_query, target_type, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, NULL, ?, 'replies-paste', ?, ?, 'discovered', ?, ?)",
+            (_derive_company(sender), person or None, sender,
+             json.dumps({"thread_id": thread_id}), str(thread_id),
+             icp.get("target_type"), _now(), _now()))
+        return cur.lastrowid
+
+    def _match_prospect(self, conn, sender: str, person: str,
+                        interactive: bool) -> tuple[int | None, bool, str | None]:
+        """D227/D251: exact address > unique domain > unique sender name.
+
+        Returns (prospect_id or None, create, warning). `create` is False when
+        the operator declined or no candidate could be chosen.
+        """
+        exact = conn.execute("SELECT * FROM prospects WHERE lower(email) = ?",
+                             (sender,)).fetchone()
+        if exact:
+            return exact["id"], False, None
+        domain = sender.rsplit("@", 1)[-1]
+        same_domain = [
+            r for r in conn.execute(
+                "SELECT * FROM prospects WHERE email IS NOT NULL ORDER BY id")
+            if (r["email"] or "").lower().rsplit("@", 1)[-1] == domain]
+        if len(same_domain) == 1:
+            return same_domain[0]["id"], False, None
+        if len(same_domain) > 1:
+            listing = ", ".join(f"{r['id']}={r['email']}" for r in same_domain)
+            if not interactive:
+                return None, False, (
+                    f"several prospects on {domain} ({listing}); storing the thread unattached")
+            answer = input(f"several prospects on {domain}: {listing}\n"
+                           "choose an id, 'new' to create one, or blank to store "
+                           "unattached: ").strip()
+            if answer.lower() in ("new", "c"):
+                return None, True, None
+            if answer.isdigit() and any(r["id"] == int(answer) for r in same_domain):
+                return int(answer), False, None
+            return None, False, "no candidate chosen; storing the thread unattached"
+        name = (person or "").strip()
+        if name:
+            named = [r for r in conn.execute("SELECT * FROM prospects ORDER BY id")
+                     if (r["person"] or "").strip().lower() == name.lower()]
+            if len(named) == 1:
+                return named[0]["id"], False, None
+        if interactive:
+            answer = input(f"no prospect matches {sender}; create one? [Y/n] ")
+            if answer.strip().lower() in ("n", "no"):
+                return None, False, "the operator declined the prospect offer"
+        return None, True, None
+
+    def paste(self, text: str, interactive: bool = False) -> dict:
+        """Thread intake for `replies paste` (3.104/3.105/3.112/3.118/3.120/3.124)."""
+        import email.utils
+        conn = self.vault.connect()
+        raw = text or ""
+        if not raw.strip():
+            raise OutboundError("nothing to paste: the input is empty")
+        blocks, remainder, warnings = parse_thread_blocks(raw)
+        for warning in warnings:
+            print(f"warning: {warning}", file=sys.stderr)
+        stored_raw = False
+        if not blocks:
+            # 3.118/D224: no valid block: the whole paste is stored raw, exit 1.
+            remainder = raw
+        # Match on the first inbound sender: a paste may open with the
+        # operator's own message (D271 defines inbound at paste time).
+        me_at_paste = (self.config.get("from_address") or "").strip().lower()
+        sender_block = next(
+            (b for b in blocks
+             if not me_at_paste or b["from_addr"] != me_at_paste), None)
+        sender = sender_block["from_addr"] if sender_block else ""
+        person = (email.utils.parseaddr(sender_block["from_raw"])[0].strip()
+                  if sender_block else "")
+        suppression = _suppression_match(conn, sender) if sender else None
+        suppressed = suppression is not None
+        prospect_id, create, warning = (None, False, None)
+        if sender:
+            prospect_id, create, warning = self._match_prospect(
+                conn, sender, person, interactive)
+            if suppressed:
+                create = False  # 3.125: suppression is checked before creation
+        if warning:
+            print(f"warning: {warning}", file=sys.stderr)
+
+        # Reuse the prospect's thread, else a thread already holding a duplicate.
+        existing = None
+        if prospect_id is not None:
+            existing = conn.execute(
+                "SELECT * FROM threads WHERE prospect_id = ? ORDER BY id DESC LIMIT 1",
+                (prospect_id,)).fetchone()
+        if existing is None:
+            for block in blocks:
+                dup = self._thread_duplicate(conn, block)
+                if dup is not None:
+                    existing = conn.execute("SELECT * FROM threads WHERE id = ?",
+                                            (dup["thread_id"],)).fetchone()
+                    break
+        if existing is None and not blocks and remainder.strip():
+            dup = conn.execute(
+                "SELECT * FROM thread_messages WHERE normalized_hash = ? ORDER BY id LIMIT 1",
+                (_remainder_hash(remainder),)).fetchone()
+            if dup is not None:
+                existing = conn.execute("SELECT * FROM threads WHERE id = ?",
+                                        (dup["thread_id"],)).fetchone()
+        now = _now()
+        if existing is not None:
+            thread_id = existing["id"]
+            conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?",
+                         (now, thread_id))
+        else:
+            subject = _strip_re_prefix(blocks[-1]["subject"]) if blocks else ""
+            cur = conn.execute(
+                "INSERT INTO threads (prospect_id, subject, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)", (prospect_id, subject, now, now))
+            thread_id = cur.lastrowid
+
+        created = False
+        if prospect_id is None and create and not suppressed and sender:
+            prospect_id = self._create_prospect(conn, sender, person, thread_id)
+            created = True
+        if prospect_id is not None:
+            conn.execute(
+                "UPDATE threads SET prospect_id = ? WHERE id = ? AND prospect_id IS NULL",
+                (prospect_id, thread_id))
+
+        thread = conn.execute("SELECT * FROM threads WHERE id = ?",
+                              (thread_id,)).fetchone()
+        prospect_id = thread["prospect_id"]
+        address = None
+        if prospect_id is not None:
+            row = conn.execute("SELECT email FROM prospects WHERE id = ?",
+                               (prospect_id,)).fetchone()
+            address = (row["email"] or "").lower() if row and row["email"] else None
+        me = (self.config.get("from_address") or "").strip().lower()
+
+        def inbound(block) -> bool:
+            if address:
+                return block["from_addr"] == address  # D271: matched
+            return bool(block["from_addr"]) and (not me or block["from_addr"] != me)
+
+        position = conn.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM thread_messages "
+            "WHERE thread_id = ?", (thread_id,)).fetchone()[0]
+        stored = 0
+        for block in blocks:
+            if self._thread_duplicate(conn, block) is not None:
+                continue
+            digest = _message_hash(block["from_addr"], block["date"], block["subject"])
+            # 3.126: the pre-classifier runs on each parsed inbound message.
+            intent = conf = None
+            if inbound(block):
+                intent, conf = _rule_intent(
+                    (block["subject"] or "") + "\n" + (block["body"] or ""))
+            conn.execute(
+                "INSERT INTO thread_messages (thread_id, message_id, normalized_hash, "
+                "proposed_intent, proposed_confidence, from_addr, date, subject, "
+                "body_text, raw_text, position, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (thread_id, block["message_id"], digest, intent, conf,
+                 block["from_addr"], block["date"], block["subject"],
+                 block["body"], raw, position, now))
+            position += 1
+            stored += 1
+        if remainder.strip():
+            digest = _remainder_hash(remainder)
+            dup = conn.execute(
+                "SELECT id FROM thread_messages WHERE thread_id = ? "
+                "AND normalized_hash = ?", (thread_id, digest)).fetchone()
+            if dup is None:
+                cur = conn.execute(
+                    "INSERT INTO thread_messages (thread_id, message_id, "
+                    "normalized_hash, proposed_intent, proposed_confidence, from_addr, "
+                    "date, subject, body_text, raw_text, position, created_at) "
+                    "VALUES (?, NULL, ?, NULL, NULL, '', NULL, '', '', ?, ?, ?)",
+                    (thread_id, digest, remainder, position, now))
+                conn.execute(
+                    "UPDATE thread_messages SET body_text = ? WHERE id = ?",
+                    (_untrusted(f"thread-message:{cur.lastrowid}", remainder),
+                     cur.lastrowid))
+                position += 1
+                stored += 1
+                stored_raw = True
+                print(f"warning: stored {len(remainder.encode('utf-8'))} bytes of "
+                      "unparsed remainder as delimited raw text", file=sys.stderr)
+
+        latest = conn.execute(
+            "SELECT subject FROM thread_messages WHERE thread_id = ? "
+            "AND from_addr != '' ORDER BY position DESC, id DESC LIMIT 1",
+            (thread_id,)).fetchone()
+        if latest is not None:
+            conn.execute("UPDATE threads SET subject = ?, updated_at = ? WHERE id = ?",
+                         (_strip_re_prefix(latest["subject"] or ""), now, thread_id))
+
+        if suppressed:
+            if prospect_id is not None:
+                conn.execute(
+                    "UPDATE prospects SET status = 'suppressed', updated_at = ? "
+                    "WHERE id = ?", (now, prospect_id))
+            print(f"warning: {sender} is suppressed; no draft queued "
+                  "(the thread is stored and the reason recorded)", file=sys.stderr)
+        elif (prospect_id is not None and not created
+              and any(inbound(b) for b in blocks)):
+            conn.execute("UPDATE prospects SET status = 'replied', updated_at = ? "
+                         "WHERE id = ?", (now, prospect_id))
+            conn.execute(
+                "UPDATE sequences SET state = 'cancelled', cancel_reason = 'reply' "
+                "WHERE prospect_id = ? AND state != 'cancelled'", (prospect_id,))
+        payload = {"thread": thread_id, "prospect": prospect_id,
+                   "messages": stored,
+                   "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest()}
+        if suppression is not None:
+            payload["suppression"] = f"{suppression['scope']}:{suppression['value']}"
+        append_audit(self.vault, "agent", "paste", payload)
+        conn.commit()
+        return {"thread_id": thread_id, "prospect_id": prospect_id,
+                "messages": stored, "stored_raw": stored_raw}
+
+    def _latest_inbound(self, conn, thread):
+        """The latest inbound message of a thread (D271)."""
+        address = None
+        if thread["prospect_id"] is not None:
+            row = conn.execute("SELECT email FROM prospects WHERE id = ?",
+                               (thread["prospect_id"],)).fetchone()
+            address = (row["email"] or "").lower() if row and row["email"] else None
+        me = (self.config.get("from_address") or "").strip().lower()
+        for msg in conn.execute(
+                "SELECT * FROM thread_messages WHERE thread_id = ? "
+                "ORDER BY position DESC, id DESC", (thread["id"],)):
+            sender = (msg["from_addr"] or "").lower()
+            if not sender:
+                continue
+            if address:
+                if sender == address:
+                    return msg
+            elif not me or sender != me:
+                return msg
+        return None
+
+    def confirm(self, thread_id: int, intent: str,
+                confidence: float | None = None) -> dict:
+        """Upsert the replies row for a confirmed intent (3.126/D242/D253/D263)."""
+        if intent not in INTENTS:
+            raise OutboundError(
+                f"unknown intent {intent!r}; one of {', '.join(INTENTS)}")
+        if confidence is not None:
+            try:
+                confidence = float(confidence)
+            except (TypeError, ValueError):
+                raise OutboundError("confidence must be a number between 0 and 1")
+            if not 0 <= confidence <= 1:
+                raise OutboundError("confidence must be between 0 and 1")
+        conn = self.vault.connect()
+        thread = conn.execute("SELECT * FROM threads WHERE id = ?",
+                              (thread_id,)).fetchone()
+        if thread is None:
+            raise OutboundError(f"unknown thread {thread_id}")
+        msg = self._latest_inbound(conn, thread)
+        if msg is None:
+            raise OutboundError(
+                f"thread {thread_id} has no inbound message to confirm",
+                code="no_inbound_message")
+        if msg["proposed_intent"] is None:
+            # D259: re-run and store the pre-classifier when no proposal exists.
+            proposed, proposed_conf = _rule_intent(
+                (msg["subject"] or "") + "\n" + (msg["body_text"] or ""))
+            conn.execute("UPDATE thread_messages SET proposed_intent = ?, "
+                         "proposed_confidence = ? WHERE id = ?",
+                         (proposed, proposed_conf, msg["id"]))
+        else:
+            proposed, proposed_conf = msg["proposed_intent"], msg["proposed_confidence"]
+        if confidence is not None:
+            conf = confidence
+        elif intent == proposed:
+            conf = float(proposed_conf)
+        else:
+            conf = 1.0
+        action = SUGGESTED_ACTION.get(intent, "review")
+        thread_prospect = thread["prospect_id"]
+
+        def final_status(existing_pid):
+            pid = existing_pid if existing_pid is not None else thread_prospect
+            return pid, ("matched" if pid is not None else "quarantined")
+
+        existing = conn.execute(
+            "SELECT * FROM replies WHERE thread_message_id = ?", (msg["id"],)).fetchone()
+        if existing is None and msg["message_id"]:
+            existing = conn.execute("SELECT * FROM replies WHERE message_id = ?",
+                                    (msg["message_id"],)).fetchone()
+            if existing is not None and existing["thread_message_id"] not in (None, msg["id"]):
+                conn.commit()
+                print("warning: replies row already linked to another thread "
+                      "message; skipped", file=sys.stderr)
+                return {"skipped": True,
+                        "reason": "replies row already carries a different "
+                                  "thread_message_id",
+                        "thread_message_id": msg["id"],
+                        "existing_reply_id": existing["id"]}
+            if existing is not None:
+                # D253/D260: link, fill a NULL prospect, never overwrite IMAP state.
+                pid, status = final_status(existing["prospect_id"])
+                conn.execute(
+                    "UPDATE replies SET thread_message_id = ?, prospect_id = ?, "
+                    "intent = ?, confidence = ?, classifier = 'agent', "
+                    "suggested_action = ?, status = ? WHERE id = ?",
+                    (msg["id"], pid, intent, conf, action, status, existing["id"]))
+        if existing is not None:
+            if existing["thread_message_id"] == msg["id"]:
+                # D242: only triage fields change on an existing keyed row.
+                pid, status = final_status(existing["prospect_id"])
+                conn.execute(
+                    "UPDATE replies SET intent = ?, confidence = ?, "
+                    "classifier = 'agent', suggested_action = ?, status = ?, "
+                    "prospect_id = COALESCE(prospect_id, ?) WHERE id = ?",
+                    (intent, conf, action, status, thread_prospect, existing["id"]))
+            reply_id = existing["id"]
+        else:
+            status = "matched" if thread_prospect is not None else "quarantined"
+            cur = conn.execute(
+                "INSERT INTO replies (message_id, prospect_id, raw_ref, received_at, "
+                "intent, confidence, classifier, suggested_action, status, "
+                "thread_message_id) VALUES (?, ?, ?, ?, ?, ?, 'agent', ?, ?, ?)",
+                (msg["message_id"], thread_prospect, f"thread_message:{msg['id']}",
+                 msg["date"] or _now(), intent, conf, action, status, msg["id"]))
+            reply_id = cur.lastrowid
+        conn.commit()
+        append_audit(self.vault, "agent", "label",
+                     {"reply": reply_id, "intent": intent, "confidence": conf,
+                      "classifier": "agent"})
+        return {"reply_id": reply_id, "thread_message_id": msg["id"],
+                "intent": intent, "confidence": conf}
+
 
 class CalendarWriter:
     def __init__(self, vault: Vault, config: Config):
@@ -1518,6 +2174,340 @@ class CalendarWriter:
         return {"meeting": meeting_id, "status": status}
 
 
+class Outbox:
+    """The operator workspace projection (3.92-3.131, D184-D267).
+
+    The vault is authoritative: every render regenerates the whole workspace
+    into a temp sibling and swaps it in, so MD edits are never read back.
+    """
+
+    GROUPS = ("send", "reply", "wait", "suppress")
+
+    def __init__(self, vault: Vault, config: Config):
+        self.vault, self.config = vault, config
+
+    # --- path safety (3.113/3.114, D219/D220/D233) -----------------------
+
+    def _resolve_root(self) -> Path:
+        raw = self.config.get("outbox_dir", "outbox") or "outbox"
+        root = Path(str(raw)).expanduser().resolve()
+        vault_dir = Path(str(self.config.get("vault_dir", "outbound_data")
+                            or "outbound_data")).expanduser().resolve()
+        if root == vault_dir or vault_dir in root.parents:
+            raise OutboundError(
+                f"outbox_dir {root} must not resolve inside vault_dir {vault_dir} (D220)")
+        self._check_git(root)
+        return root
+
+    @staticmethod
+    def _check_git(root: Path) -> None:
+        """Refuse a non-ignored or tracked workspace inside a git repo (D233)."""
+        probe = root
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            top = subprocess.run(
+                ["git", "-C", str(probe), "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, check=False, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if top.returncode != 0:
+            return
+        repo = Path(top.stdout.strip()).resolve()
+        try:
+            rel = root.relative_to(repo)
+        except ValueError:
+            return
+        try:
+            probe_path = str(rel)
+            if not root.exists():
+                # A directory pattern (`outbox/`) only matches with the slash.
+                probe_path = probe_path.rstrip("/") + "/"
+            ignored = subprocess.run(
+                ["git", "-C", str(repo), "check-ignore", "-q", probe_path],
+                check=False, timeout=60)
+            tracked = subprocess.run(
+                ["git", "-C", str(repo), "ls-files", "-z", "--", str(rel)],
+                capture_output=True, check=False, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if ignored.returncode != 0:
+            raise OutboundError(
+                f"outbox_dir {root} is not git-ignored; add it to .gitignore (D220)")
+        if tracked.stdout:
+            raise OutboundError(
+                f"outbox_dir {root} contains git-tracked files (D220)")
+
+    # --- render (3.115/3.116, D221/D222) ---------------------------------
+
+    def render(self) -> dict:
+        root = self._resolve_root()
+        conn = self.vault.connect()
+        prospects = conn.execute("SELECT * FROM prospects ORDER BY id").fetchall()
+        warnings: list[str] = []
+        parent = root.parent
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            tmp = Path(tempfile.mkdtemp(prefix=f".{root.name}.tmp-", dir=str(parent)))
+        except OSError as exc:
+            raise OutboundError(f"cannot create a temp workspace under {parent}: {exc}")
+        old_folders = set()
+        if root.is_dir():
+            old_folders = {p.name for p in root.iterdir() if p.is_dir()}
+        folders = files = pruned = 0
+        try:
+            names = []
+            for prospect in prospects:
+                name = (f"{prospect['id']}-"
+                        f"{_company_slug(prospect['company'] or '')}")
+                folder = tmp / name
+                resolved = folder.resolve()
+                if resolved != tmp.resolve() and tmp.resolve() not in resolved.parents:
+                    raise OutboundError(
+                        f"folder {name!r} escapes outbox_dir; refusing (D219)")
+                folder.mkdir(mode=0o700)
+                os.chmod(folder, 0o700)
+                self._write(folder / "send.md", self._send_md(conn, prospect))
+                self._write(folder / "dossier.md",
+                            self._dossier(prospect["id"], warnings))
+                self._write(folder / "thread.md", self._thread_md(conn, prospect))
+                self._write(folder / "next-step.md",
+                            self._next_step_md(conn, prospect))
+                names.append(name)
+                folders += 1
+                files += 4
+            self._write(tmp / "TODAY.md", self._today_md(conn))
+            files += 1
+            stale = sorted(old_folders - set(names))
+            for name in stale:
+                warnings.append(f"pruned orphan folder {name}")
+            pruned = len(stale)
+            os.chmod(tmp, 0o700)
+            self._swap(root, tmp)
+        except OutboundError:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        except OSError as exc:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise OutboundError(f"render failed: {exc}")
+        os.chmod(root, 0o700)
+        return {"outbox_dir": str(root), "folders": folders, "files": files,
+                "pruned": pruned, "warnings": warnings}
+
+    @staticmethod
+    def _swap(root: Path, tmp: Path) -> None:
+        """Replace the prior workspace only after the new one is complete."""
+        backup = None
+        try:
+            if root.exists():
+                backup = root.parent / f".{root.name}.old-{os.getpid()}"
+                if backup.exists():
+                    shutil.rmtree(backup, ignore_errors=True)
+                os.replace(root, backup)
+            os.replace(tmp, root)
+        except OSError as exc:
+            if backup is not None and backup.exists() and not root.exists():
+                try:
+                    os.replace(backup, root)
+                except OSError:
+                    pass
+            raise OutboundError(f"cannot replace outbox {root}: {exc}")
+        if backup is not None:
+            shutil.rmtree(backup, ignore_errors=True)
+
+    @staticmethod
+    def _write(path: Path, text: str) -> None:
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            raise OutboundError(f"cannot write {path}: {exc}")
+
+    # --- file contents ---------------------------------------------------
+
+    def _suppression_reason(self, email: str):
+        """(suppressed, reason) from the most specific entry: email before domain."""
+        row = _suppression_match(self.vault.connect(), email)
+        if row is None:
+            return False, None
+        return True, row["reason"] or ""
+
+    def _send_md(self, conn, prospect) -> str:
+        """3.93/3.109 exact layout: To, Subject, optional Status, blank, body."""
+        email = prospect["email"] or ""
+        suppressed, reason = self._suppression_reason(email)
+        draft = conn.execute(
+            "SELECT * FROM drafts WHERE prospect_id = ? AND status = 'approved' "
+            "ORDER BY id DESC LIMIT 1", (prospect["id"],)).fetchone()
+        status = None
+        if draft is None:
+            draft = conn.execute(
+                "SELECT * FROM drafts WHERE prospect_id = ? ORDER BY id DESC LIMIT 1",
+                (prospect["id"],)).fetchone()
+            if draft is not None:
+                status = draft["status"]
+        lines = []
+        if draft is None:
+            lines += ["To: (none)", "Subject: (none)"]
+        else:
+            lines += [f"To: {email or '(none)'}", f"Subject: {draft['subject']}"]
+        if suppressed:
+            notice = reason or "suppressed"
+            lines += ["", f"Suppressed: {email or '(none)'} ({notice})"]
+        else:
+            if status:
+                lines.append(f"Status: {status}")
+            lines.append("")
+            if draft is None:
+                lines.append("No draft.")
+            else:
+                lines.append(_md_to_text(draft["body_md"]).rstrip("\n"))
+        return "\n".join(lines) + "\n"
+
+    def _dossier(self, prospect_id: int, warnings: list[str]) -> str:
+        """3.107/D213: copy the newest dossier artifact, else `none`."""
+        path = newest_dossier(
+            self.config.get("artifacts_dir", "artifacts") or "artifacts",
+            prospect_id)
+        if path is None:
+            warnings.append(
+                f"missing dossier artifact for prospect {prospect_id} (wrote none)")
+            return "none\n"
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            warnings.append(f"unreadable dossier artifact {path}: {exc}")
+            return "none\n"
+
+    def _thread_md(self, conn, prospect) -> str:
+        """3.106/3.130/D266: regenerated message blocks plus the reply block."""
+        thread = conn.execute(
+            "SELECT * FROM threads WHERE prospect_id = ? ORDER BY id DESC LIMIT 1",
+            (prospect["id"],)).fetchone()
+        if thread is None:
+            return "No thread.\n"
+        lines = []
+        for msg in conn.execute(
+                "SELECT * FROM thread_messages WHERE thread_id = ? "
+                "ORDER BY position, id", (thread["id"],)):
+            if msg["from_addr"]:
+                lines += [f"From: {msg['from_addr']}",
+                          f"Date: {msg['date'] or ''}",
+                          f"Subject: {msg['subject'] or ''}", "",
+                          _untrusted(f"thread-message:{msg['id']}",
+                                     msg["body_text"] or ""), ""]
+            else:
+                lines += ["From: (unparsed remainder)", "",
+                          msg["body_text"] or "", ""]
+        draft = conn.execute(
+            "SELECT * FROM drafts WHERE context_ref = ? ORDER BY id DESC LIMIT 1",
+            (f"thread:{thread['id']}",)).fetchone()
+        if draft is not None:
+            latest = conn.execute(
+                "SELECT * FROM thread_messages WHERE thread_id = ? "
+                "ORDER BY position DESC, id DESC LIMIT 1",
+                (thread["id"],)).fetchone()
+            subject = thread["subject"] or ""
+            lines += ["----- reply draft -----",
+                      f"To: {prospect['email'] or ''}",
+                      f"Subject: Re: {subject}" if subject else "Subject: Re: (no subject)",
+                      "", (draft["body_md"] or "").rstrip(), ""]
+            if latest is not None:
+                lines += [_untrusted(f"thread-message:{latest['id']}",
+                                     latest["body_text"] or ""), ""]
+        return "\n".join(lines).rstrip("\n") + "\n"
+
+    def _group(self, conn, prospect) -> tuple[str, str]:
+        """3.108/D214 precedence: one group per prospect, wait as the fallback."""
+        pid = prospect["id"]
+        suppressed, _reason = self._suppression_reason(prospect["email"])
+        if suppressed:
+            return "suppress", "suppress"
+        replied = conn.execute(
+            "SELECT id FROM replies WHERE prospect_id = ? LIMIT 1", (pid,)).fetchone()
+        meeting = conn.execute(
+            "SELECT m.id FROM meetings m JOIN replies r ON r.id = m.reply_id "
+            "WHERE r.prospect_id = ? LIMIT 1", (pid,)).fetchone()
+        if replied or meeting:
+            return "reply", "reply"
+        if conn.execute(
+                "SELECT id FROM drafts WHERE prospect_id = ? AND status = 'approved' "
+                "LIMIT 1", (pid,)).fetchone():
+            return "send", "send"
+        contacted = prospect["status"] == "contacted" or conn.execute(
+            "SELECT s.id FROM sends s JOIN drafts d ON d.id = s.draft_id "
+            "WHERE d.prospect_id = ? AND s.status = 'confirmed' LIMIT 1",
+            (pid,)).fetchone()
+        if contacted:
+            return "wait", "wait"
+        if conn.execute(
+                "SELECT id FROM drafts WHERE prospect_id = ? AND status = 'draft' "
+                "LIMIT 1", (pid,)).fetchone():
+            return "send", "approve draft"
+        return "wait", "wait"
+
+    def _next_step_md(self, conn, prospect) -> str:
+        """3.127/D244: group and label, reply row fields, reply draft reference."""
+        pid = prospect["id"]
+        group, label = self._group(conn, prospect)
+        reply = conn.execute(
+            "SELECT intent, suggested_action FROM replies WHERE prospect_id = ? "
+            "ORDER BY id DESC LIMIT 1", (pid,)).fetchone()
+        thread = conn.execute(
+            "SELECT id FROM threads WHERE prospect_id = ? ORDER BY id DESC LIMIT 1",
+            (pid,)).fetchone()
+        draft = None
+        if thread is not None:
+            draft = conn.execute(
+                "SELECT id FROM drafts WHERE context_ref = ? ORDER BY id DESC LIMIT 1",
+                (f"thread:{thread['id']}",)).fetchone()
+        next_action = label
+        if group == "reply" and reply and reply["suggested_action"]:
+            next_action = reply["suggested_action"]
+        lines = [
+            f"Group: {group}",
+            f"Label: {label}",
+            f"Intent: {reply['intent'] if reply and reply['intent'] else '(none)'}",
+            f"Suggested action: "
+            f"{reply['suggested_action'] if reply and reply['suggested_action'] else '(none)'}",
+            f"Reply draft: {draft['id'] if draft else 'none'}",
+            f"Next action: {next_action}",
+        ]
+        return "\n".join(lines) + "\n"
+
+    def _today_md(self, conn) -> str:
+        """3.94/3.108/3.131: the grouped queue, then the unattached threads."""
+        groups = {group: [] for group in self.GROUPS}
+        for prospect in conn.execute("SELECT * FROM prospects ORDER BY id"):
+            group, label = self._group(conn, prospect)
+            who = prospect["person"] or prospect["company"] or ""
+            groups[group].append(f"- P{prospect['id']} {who}: {label}".rstrip())
+        lines = ["# TODAY", ""]
+        for group in self.GROUPS:
+            lines.append(f"## {group}")
+            lines.extend(groups[group] or ["(none)"])
+            lines.append("")
+        lines.append("## Unattached threads")
+        rows = conn.execute(
+            "SELECT t.*, (SELECT COUNT(*) FROM thread_messages m "
+            "WHERE m.thread_id = t.id) AS n FROM threads t "
+            "WHERE t.prospect_id IS NULL ORDER BY t.id").fetchall()
+        if not rows:
+            lines.append("(none)")
+        for row in rows:
+            latest = conn.execute(
+                "SELECT id FROM thread_messages WHERE thread_id = ? "
+                "ORDER BY position DESC, id DESC LIMIT 1", (row["id"],)).fetchone()
+            source = (f"thread-message:{latest['id']}" if latest
+                      else f"thread:{row['id']}")
+            lines.append(f"- T{row['id']}: "
+                         f"{_untrusted_inline(source, row['subject'] or '')} "
+                         f"({row['n']} messages)")
+        return "\n".join(lines) + "\n"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="outbound-agent", description=__doc__.splitlines()[0])
     p.add_argument("--config", default=DEFAULT_CONFIG)
@@ -1573,10 +2563,16 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("--failed", action="store_true")
 
     rp = add("replies")
-    rp.add_argument("verb", nargs="?", choices=["poll", "list", "show", "label"])
+    rp.add_argument("verb", nargs="?",
+                    choices=["poll", "list", "show", "label", "paste", "confirm"])
     rp.add_argument("reply_id", nargs="?")
     rp.add_argument("intent", nargs="?")
     rp.add_argument("--confidence", type=float)
+    rp.add_argument("--intent", dest="intent_flag")
+    rp.add_argument("--file")
+
+    ob = add("outbox")
+    ob.add_argument("verb", choices=["render"])
 
     ca = add("calendar")
     ca.add_argument("verb", choices=["propose", "mark"])
@@ -1613,12 +2609,15 @@ DISPATCH = {
     "replies": "cmd_replies", "calendar": "cmd_calendar", "suppress": "cmd_suppress",
     "export": "cmd_export", "purge": "cmd_purge", "stats": "cmd_stats",
     "check": "cmd_check", "selftest": "cmd_selftest", "version": "cmd_version",
+    "outbox": "cmd_outbox",
 }
 
 
-def _envelope(action: str, data=None, error: str | None = None) -> dict:
+def _envelope(action: str, data=None, error: str | None = None,
+              code: str = "error") -> dict:
     if error is not None:
-        return {"ok": False, "action": action, "error": {"code": "error", "message": error}}
+        return {"ok": False, "action": action,
+                "error": {"code": code, "message": error}}
     return {"ok": True, "action": action, "data": data}
 
 
@@ -1640,7 +2639,8 @@ def main(argv=None) -> int:
         return handler(args)
     except OutboundError as exc:
         if getattr(args, "json", False):
-            print(json.dumps(_envelope(args.action, error=str(exc))))
+            print(json.dumps(_envelope(args.action, error=str(exc),
+                                       code=getattr(exc, "code", "error"))))
         print(f"ERROR: {exc}", file=sys.stderr)
         return EXIT_USAGE
     except NotImplementedError:
@@ -1753,7 +2753,6 @@ def cmd_queue(args):
             if not sys.stdin.isatty():
                 raise OutboundError(
                     "queue --edit needs --subject/--body-file without a TTY (D83)")
-            import tempfile
             row = q.show(args.edit)
             with tempfile.NamedTemporaryFile("w+", suffix=".md", delete=False,
                                             encoding="utf-8") as fh:
@@ -1799,6 +2798,7 @@ def cmd_replies(args):
     cfg, vault = _context(args)
     mb = Mailbox(vault, cfg)
     verb = args.verb or "list"
+    code = EXIT_OK
     if verb == "poll":
         data = mb.poll()
     elif verb == "show":
@@ -1809,9 +2809,46 @@ def cmd_replies(args):
         if args.reply_id is None or args.intent is None:
             raise OutboundError("replies label needs <id> <intent>")
         data = mb.label(int(args.reply_id), args.intent, args.confidence)
+    elif verb == "paste":
+        if args.file:
+            try:
+                text = Path(args.file).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise OutboundError(f"cannot read paste file {args.file}: {exc}")
+            interactive = sys.stdin.isatty() and not args.json
+        else:
+            text = sys.stdin.read()
+            interactive = False
+        print("warning: pasted content is stored verbatim (no automatic redaction)",
+              file=sys.stderr)
+        data = mb.paste(text, interactive=interactive)
+        code = EXIT_PARTIAL if data.get("stored_raw") else EXIT_OK
+    elif verb == "confirm":
+        if args.reply_id is None or not args.intent_flag:
+            raise OutboundError("replies confirm needs <thread-id> --intent I")
+        try:
+            thread_id = int(args.reply_id)
+        except (TypeError, ValueError):
+            raise OutboundError(f"thread id must be an integer, got {args.reply_id!r}")
+        data = mb.confirm(thread_id, args.intent_flag, args.confidence)
+        code = EXIT_PARTIAL if data.get("skipped") else EXIT_OK
     else:
         data = {"replies": mb.list()}
-    return _emit(args, "replies", data, json.dumps(data, indent=2))
+    return _emit(args, "replies", data, json.dumps(data, indent=2), code)
+
+
+def cmd_outbox(args):
+    cfg, vault = _context(args)
+    if args.verb != "render":
+        raise OutboundError(f"unknown outbox verb {args.verb!r}")
+    result = Outbox(vault, cfg).render()
+    warnings = result.pop("warnings", [])
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    code = EXIT_PARTIAL if warnings else EXIT_OK
+    human = (f"rendered {result['folders']} folder(s), {result['files']} file(s) "
+             f"to {result['outbox_dir']} ({result['pruned']} pruned)")
+    return _emit(args, "outbox", result, human, code)
 
 
 def cmd_calendar(args):
@@ -1867,8 +2904,16 @@ def cmd_purge(args):
     if args.apply:
         artifacts = Path(cfg.get("artifacts_dir", "artifacts") or "artifacts")
         if artifacts.is_dir():
-            import shutil
             shutil.rmtree(artifacts, ignore_errors=True)
+        # 3.101/D184: the workspace projection goes with the vault data.
+        outbox = Path(str(cfg.get("outbox_dir", "outbox")
+                          or "outbox")).expanduser().resolve()
+        vault_dir = Path(str(cfg.get("vault_dir", "outbound_data")
+                            or "outbound_data")).expanduser().resolve()
+        if (outbox.is_dir() and outbox != vault_dir
+                and outbox not in vault_dir.parents
+                and outbox != Path.cwd().resolve()):
+            shutil.rmtree(outbox, ignore_errors=True)
     return _emit(args, "purge", data, json.dumps(data))
 
 
@@ -1940,6 +2985,27 @@ def _selftest():
     ck(VERSION.count(".") == 2, "semver shape")
     ck(run_budget_default(10) == 600 and run_budget_default(50) == 2000,
        "run budget formula")
+    ck(_company_slug("Acme & Sons!") == "acme-sons", "company slug")
+    ck(_company_slug("!!!") == "company", "empty company slug falls back")
+    ck(_derive_company("a@mail.acme.com") == "Acme", "company from subdomain")
+    ck(_derive_company("a@acme.co.uk") == "Acme", "company from multi-label suffix")
+    ck(_derive_company("a@foo.bar.example.org") == "Example", "company last label")
+    ck(_normalize_date("Tue, 23 Dec 2026 10:00:00 +0000")
+       == "2026-12-23T10:00:00Z", "RFC 2822 date normalization")
+    ck(_normalize_date("2026-12-23T18:00:00+08:00")
+       == "2026-12-23T10:00:00Z", "ISO date normalization")
+    ck(_strip_re_prefix("Re: Fwd: Hello") == "Hello", "subject prefix strip")
+    ck(_md_to_text("## Hi **there** [site](https://x.test)\n- item")
+       == "Hi there site (https://x.test)\n- item", "markdown to text")
+    ck(len(_message_hash("A@B.test", "2026-12-23T10:00:00Z", "s")) == 64,
+       "message hash")
+    ck(build_parser().parse_args(["outbox", "render"]).action == "outbox",
+       "parser outbox")
+    ck(build_parser().parse_args(["replies", "paste", "--file", "p.txt"]).file
+       == "p.txt", "parser replies paste")
+    ck(build_parser().parse_args(
+        ["replies", "confirm", "3", "--intent", "interested"]).intent_flag
+       == "interested", "parser replies confirm")
     ck(build_parser().parse_args(["version"]).action == "version", "parser version")
     ck(build_parser().parse_args(["calendar", "propose", "--reply", "3"]).reply == 3,
        "parser calendar --reply")

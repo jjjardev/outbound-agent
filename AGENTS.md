@@ -1,7 +1,7 @@
 # outbound-agent, Agent Rules (The Artifact Method)
 
 Lane: `brownfield-extension` (see `<SKILL_DIR>/references/lanes.md`). Contract:
-`spec/spec.md` (FROZEN, revision 19, Amendment 1 included). Read it before any implementation work;
+`spec/spec.md` (FROZEN, revision 27, Amendments 1-2 included). Read it before any implementation work;
 if reality contradicts it, stop and ask - amendments are deliberate.
 
 ## Read first

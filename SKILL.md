@@ -4,7 +4,7 @@ description: Portable CLI-native agent skill for developer outbound. Builds your
 license: MIT
 metadata:
   author: jjjardev
-  version: 0.4.0
+  version: 0.5.0
 ---
 
 # outbound-agent

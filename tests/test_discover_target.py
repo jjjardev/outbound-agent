@@ -57,7 +57,8 @@ def test_schema_v2_adds_target_type_and_leaves_existing_rows_null(tmp_path):
 
     vault = oa.Vault(str(db))
     assert vault.migrate() == oa.SCHEMA_VERSION
-    assert oa.SCHEMA_VERSION == 2
+    # Amendment 2 raised the version to 3; migration 2 still adds target_type.
+    assert oa.SCHEMA_VERSION >= 2
     columns = {r[1] for r in vault.connect().execute("PRAGMA table_info(prospects)")}
     assert "target_type" in columns
     row = vault.connect().execute(

@@ -5,6 +5,38 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+### Added
+- Operator workspace: `outbox render` projects the vault into `outbox_dir`
+  (git-ignored and private) - one `<id>-<company-slug>/` folder per prospect
+  with `send.md`, `dossier.md`, `thread.md` and `next-step.md`, plus
+  `TODAY.md` grouped send/reply/wait/suppress. The render is atomic, prunes
+  stale folders, reports folder/file/pruned counts, and MD edits are never
+  read back (D184-D186, D196, D200, D203, D214, D221).
+- Thread intake: `replies paste [--file F]` parses From/Date/Subject blocks,
+  stores threads and messages verbatim (delimited as untrusted), matches the
+  prospect, dedupes re-pastes, honors suppression, cancels an open sequence
+  with reason `reply`, and writes one audit event per paste (D187-D195, D209,
+  D218, D227, D239, D271).
+- Intent confirmation: `replies confirm <thread-id> --intent I
+  [--confidence C]` upserts the replies row for the latest inbound message
+  from the operator-confirmed D31 intent, with the D32 suggested action and a
+  label audit event (D198, D242, D246, D257-D260, D263, D269).
+- Reply assistant: one short reply draft per thread quoting only the latest
+  message, queued through `draft add`; meeting slots are operator-supplied
+  through `calendar propose --reply <id> --slots`, and nothing is booked
+  (D197, D216, D217).
+
+### Changed
+- The action set gains `outbox`, and `replies` gains `paste` and `confirm`
+  (D208, D228, D258).
+- Export carries threads - attached ones per prospect and unattached ones in
+  the header - and purge removes thread records and the workspace (D211,
+  D231, D252).
+- `outbox_dir` joins the configuration surface in `outbound.toml`
+  (env `OUTBOUND_OUTBOX`) (D222).
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

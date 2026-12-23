@@ -3,6 +3,7 @@
 
 vault_dir = "outbound_data"
 artifacts_dir = "artifacts"
+outbox_dir = "outbox"          # operator workspace projection (git-ignored); env: OUTBOUND_OUTBOX
 timezone = "UTC"
 
 daily_limit = 20

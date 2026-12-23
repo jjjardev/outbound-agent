@@ -19,6 +19,9 @@ D28_ACTIONS = (
     "version",
 )
 
+# Amendment 2 (D208/D228, AC-129): the base set plus `outbox`.
+AMENDED_ACTIONS = D28_ACTIONS + ("outbox",)
+
 # Minimal argv that must parse for each action (spec 5.2 syntax column).
 MINIMAL_ARGV = {
     "profile": ["profile", "build"],
@@ -39,6 +42,7 @@ MINIMAL_ARGV = {
     "check": ["check"],
     "selftest": ["selftest"],
     "version": ["version"],
+    "outbox": ["outbox", "render"],
 }
 
 # Documented forms from the spec 5.2 CLI appendix that must keep parsing.
@@ -62,6 +66,9 @@ SPEC_FORMS = [
     ["replies", "list"],
     ["replies", "show", "1"],
     ["replies", "label", "1", "interested", "--confidence", "0.8"],
+    ["replies", "paste", "--file", "thread.txt"],
+    ["replies", "confirm", "1", "--intent", "interested", "--confidence", "0.9"],
+    ["outbox", "render"],
     ["calendar", "propose", "1", "--slots-file", "slots.txt"],
     ["calendar", "mark", "1", "--status", "booked"],
     ["suppress", "list"],
@@ -81,18 +88,19 @@ def _subparser_choices(parser):
 
 def test_action_set_is_exactly_d28():
     choices = _subparser_choices(oa.build_parser())
-    assert set(choices) == set(D28_ACTIONS)
+    assert set(choices) == set(AMENDED_ACTIONS)  # AC-129: D28 plus outbox
+    assert set(D28_ACTIONS) <= set(choices)  # AC-74 stays scoped to the base set
     assert "sequence" not in choices  # AC-59: scheduling lives in draft schedule
 
 
-@pytest.mark.parametrize("action", D28_ACTIONS)
-def test_each_d28_action_parses_with_minimal_arguments(action):
+@pytest.mark.parametrize("action", AMENDED_ACTIONS)
+def test_each_action_parses_with_minimal_arguments(action):
     args = oa.build_parser().parse_args(MINIMAL_ARGV[action])
     assert args.action == action
     assert args.json is False
 
 
-@pytest.mark.parametrize("action", D28_ACTIONS)
+@pytest.mark.parametrize("action", AMENDED_ACTIONS)
 def test_global_json_before_action_is_accepted(action):
     args = oa.build_parser().parse_args(["--json", *MINIMAL_ARGV[action]])
     assert args.action == action
@@ -107,8 +115,16 @@ def test_global_timezone_flag_is_accepted():
 def test_help_lists_every_action(capsys):
     assert oa.main(["--help"]) == 0
     out = capsys.readouterr().out
-    for action in D28_ACTIONS:
+    for action in AMENDED_ACTIONS:
         assert action in out
+
+
+def test_help_lists_paste_and_confirm(capsys):
+    assert oa.main(["replies", "--help"]) == 0
+    out = capsys.readouterr().out
+    assert "paste" in out and "confirm" in out
+    assert oa.main(["outbox", "--help"]) == 0
+    assert "render" in capsys.readouterr().out
 
 
 def test_main_version_returns_zero_and_prints_version_line(capsys):

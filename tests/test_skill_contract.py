@@ -19,7 +19,7 @@ SKILL_MD = ROOT / "skill.md"
 
 # Declared manual/parser gaps. Each key is (kind, name); each value is the
 # xfail reason. Any mismatch not listed here fails the suite.
-KNOWN_GAPS = {}  # empty: every manual/parser mismatch found was fixed
+KNOWN_GAPS = {}  # empty: the Amendment 2 docs landed, so every surface matches
 
 
 def _load_engine():

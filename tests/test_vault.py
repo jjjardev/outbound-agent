@@ -11,6 +11,7 @@ from conftest import oa
 EXPECTED_TABLES = {
     "meta", "profile", "sources", "prospects", "research", "research_fts",
     "drafts", "sequences", "sends", "replies", "meetings", "suppressions",
+    "threads", "thread_messages",
 }
 
 
