@@ -9,6 +9,16 @@ Keep a Changelog; versioning is semantic.
 - `SKILL.md` marketplace entry, so the skill installs with
   `npx skills add jjjardev/outbound-agent` (spec D123).
 
+### Fixed
+- The URL guard now resolves once, validates every address, and pins the
+  validated address for the connection (no rebinding window), with local
+  fixture tests for the happy path and a redirect to a private host.
+- A hard bounce now auto-suppresses the matching prospect (soft bounces
+  are recorded without suppression), and every stored reply is audited.
+- `skill.md` documents the global flags, the configuration surface and
+  the intent-to-action mapping, and the contract test now checks
+  parser-to-manual flag coverage in both directions.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

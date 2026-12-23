@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shlex
 import socket
+import ssl
 import sqlite3
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import ClassVar
 
@@ -131,17 +131,23 @@ def _json_out(action: str, data=None, error: str | None = None, as_json=False):
         print(f"ERROR: {error}", file=sys.stderr)
 
 
-# --- URL guard (D45): every hop resolved and validated ---------------------
+# --- URL guard (D45): resolve once, validate every address, pin the result --
 _PRIVATE_NAMES = {"localhost", "localhost.localdomain", "metadata.google.internal"}
+_MAX_REDIRECTS = 5
 
 
-def _check_host(host: str) -> None:
+def _validated_addrs(host: str, port=None):
+    """Resolve ONCE and refuse unless every address is public.
+
+    Returns the getaddrinfo records so the connection can pin the validated
+    address: no second resolution, no rebinding window.
+    """
     if not host:
         raise OutboundError("URL has no host")
     if host.lower() in _PRIVATE_NAMES:
         raise OutboundError(f"refusing non-public host {host!r}")
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise OutboundError(f"cannot resolve {host!r}: {exc}")
     for info in infos:
@@ -149,6 +155,7 @@ def _check_host(host: str) -> None:
         if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
                 or ip.is_multicast or ip.is_unspecified):
             raise OutboundError(f"refusing non-public address {ip} for {host!r}")
+    return infos
 
 
 def check_url(url: str) -> str:
@@ -158,34 +165,77 @@ def check_url(url: str) -> str:
     parts = urllib.parse.urlsplit(url.strip())
     if parts.scheme.lower() not in ("http", "https"):
         raise OutboundError(f"refusing non-HTTP scheme {parts.scheme!r}")
-    _check_host(parts.hostname or "")
+    _validated_addrs(parts.hostname or "")
     return url.strip()
 
 
-class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """Re-validate every redirect hop instead of only the first URL."""
+def _pinned_socket(addr, timeout: float):
+    sock = socket.socket(addr[0], addr[1], addr[2])
+    sock.settimeout(timeout)
+    sock.connect(addr[4])
+    return sock
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        check_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, addr, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._addr = addr
+
+    def connect(self):
+        self.sock = _pinned_socket(self._addr, self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port, addr, timeout):
+        super().__init__(host, port, timeout=timeout,
+                         context=ssl.create_default_context())
+        self._addr = addr
+
+    def connect(self):
+        sock = _pinned_socket(self._addr, self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 def fetch_url(url: str, max_bytes: int = 5_000_000, timeout: int = 30):
-    """Guarded GET. Returns (final_url, bytes). Raises OutboundError."""
-    check_url(url)
-    opener = urllib.request.build_opener(_GuardedRedirect())
-    req = urllib.request.Request(
-        url, headers={"User-Agent": f"outbound-agent/{VERSION}"})
-    try:
-        with opener.open(req, timeout=timeout) as resp:
+    """Guarded GET with the validated address pinned. Returns (final_url, bytes)."""
+    for _hop in range(_MAX_REDIRECTS + 1):
+        if not isinstance(url, str) or not url.strip():
+            raise OutboundError("URL must not be empty")
+        parts = urllib.parse.urlsplit(url.strip())
+        if parts.scheme.lower() not in ("http", "https"):
+            raise OutboundError(f"refusing non-HTTP scheme {parts.scheme!r}")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        infos = _validated_addrs(parts.hostname or "", port)  # one resolution
+        cls = (_PinnedHTTPSConnection if parts.scheme == "https"
+               else _PinnedHTTPConnection)
+        conn = cls(parts.hostname, port, infos[0], timeout)
+        try:
+            target = parts.path or "/"
+            if parts.query:
+                target += "?" + parts.query
+            conn.request("GET", target, headers={
+                "Host": parts.netloc,
+                "User-Agent": f"outbound-agent/{VERSION}",
+                "Connection": "close"})
+            resp = conn.getresponse()
+            if resp.status in (301, 302, 303, 307, 308):
+                location = resp.getheader("Location") or ""
+                if not location:
+                    raise OutboundError(f"redirect without Location from {url!r}")
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if resp.status >= 400:
+                raise OutboundError(f"fetch failed for {url!r}: HTTP {resp.status}")
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:
-                raise OutboundError(f"response exceeds max_source_bytes ({max_bytes})")
-            return resp.geturl(), data
-    except urllib.error.HTTPError as exc:
-        raise OutboundError(f"fetch failed for {url!r}: HTTP {exc.code}")
-    except (urllib.error.URLError, OSError) as exc:
-        raise OutboundError(f"fetch failed for {url!r}: {exc}")
+                raise OutboundError(
+                    f"response exceeds max_source_bytes ({max_bytes})")
+            return url, data
+        except (OSError, http.client.HTTPException) as exc:
+            raise OutboundError(f"fetch failed for {url!r}: {exc}")
+        finally:
+            conn.close()
+    raise OutboundError(f"too many redirects for {url!r}")
 
 
 def _urls_in(text: str) -> set[str]:
@@ -1074,6 +1124,26 @@ class Mailer:
         return {"sent": sent, "failed": failed, "skipped": skipped, "throttled": False}
 
 
+def _handle_bounce(vault: Vault, conn, subject: str, body: str) -> int:
+    """Auto-suppress a HARD bounce for the matching prospect (D55/3.42).
+
+    Soft bounces are recorded by their intent only. Returns suppressions added.
+    """
+    low = f"{subject} {body}".lower()
+    hard = any(k in low for k in ("550", "5.1.1", "user unknown", "does not exist",
+                                 "address rejected", "permanent"))
+    soft = any(k in low for k in ("421", "450", "452", "temporary", "try again",
+                                 "mailbox full", "deferred"))
+    if not hard or soft:
+        return 0
+    added = 0
+    for row in conn.execute("SELECT email FROM prospects WHERE email IS NOT NULL"):
+        if row["email"].lower() in low:
+            vault.add_suppression(row["email"], "hard bounce")
+            added += 1
+    return added
+
+
 class Mailbox:
     def __init__(self, vault: Vault, config: Config):
         self.vault, self.config = vault, config
@@ -1160,8 +1230,12 @@ class Mailbox:
                 new += 1
                 if prospect is None:
                     quarantined += 1
+                append_audit(self.vault, "agent", "reply",
+                             {"message_id": message_id[:80], "prospect": prospect})
                 if intent == "unsubscribe" and sender:
                     self.vault.add_suppression(sender, "unsubscribe reply")
+                if intent == "bounce":
+                    _handle_bounce(self.vault, conn, subject, body)
             if uids:
                 conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('imap_uid', ?)",
                              (json.dumps(max(uids)),))

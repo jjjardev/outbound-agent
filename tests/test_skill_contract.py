@@ -62,14 +62,14 @@ def _action_map_commands() -> list[str]:
 
 
 def _manual_surface() -> tuple[set[str], set[str]]:
-    """Action names and long flags skill.md's action map mentions."""
+    """Action names (action-map rows) and long flags (anywhere in the manual)."""
     actions: set[str] = set()
-    flags: set[str] = set()
     for command in _action_map_commands():
         first = command.split()[0].strip("[]")
         if re.fullmatch(r"[a-z][a-z0-9-]*", first):
             actions.add(first)
-        flags |= set(re.findall(r"--[a-z][a-z0-9-]*", command))
+    flags = set(re.findall(r"--[a-z][a-z0-9-]*",
+                           SKILL_MD.read_text(encoding="utf-8")))
     return actions, flags
 
 
@@ -107,6 +107,12 @@ def test_parser_action_is_documented(action):
 def test_documented_flag_is_accepted(flag):
     assert flag in PARSER_FLAGS, (
         f"skill.md uses {flag}, but no parser action accepts it")
+
+
+@pytest.mark.parametrize("flag", _params(PARSER_FLAGS - {"--help"}, "flag"))
+def test_parser_flag_is_documented(flag):
+    assert flag in MANUAL_FLAGS, (
+        f"build_parser() accepts {flag}, but skill.md never documents it")
 
 
 def test_action_map_extraction_is_not_vacuous():

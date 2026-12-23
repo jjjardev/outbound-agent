@@ -5,6 +5,10 @@ local; you do the judgment: reading fetched evidence, writing pitch bodies, and
 recording intent labels. The contract is `spec/spec.md`; this manual maps
 requests to commands.
 
+Global flags work on every action: `--json` (one JSON envelope on stdout),
+`--config FILE` (default `outbound.toml`), and `--timezone TZ` (overrides the
+config timezone for display, artifacts, and ICS). (D52, D66, D94)
+
 ## Action map
 
 | You want to | Run |
@@ -24,10 +28,10 @@ requests to commands.
 | Reconcile a pending send | `send --reconcile <id> --sent` or `--failed` |
 | Read replies | `replies poll` then `replies list` |
 | Record an intent label | `replies label <id> <intent> [--confidence 0.8]` |
-| Propose meeting slots | `calendar propose --reply <id> --slots "ISO,ISO"` |
+| Propose meeting slots | `calendar propose --reply <id> --slots "ISO,ISO"` or `--slots-file F` |
 | Mark a meeting | `calendar mark <id> --status booked` |
-| Manage do-not-contact | `suppress add <email|domain> --reason R`, `suppress list` |
-| Export or delete data | `export --out F`, `purge [--apply]` |
+| Manage do-not-contact | `suppress add <email|domain> --reason R`, `suppress list`, `suppress remove --id N` |
+| Export or delete data | `export --out F`, `purge [--apply] [--include-suppressions]` |
 | Vault summary / integrity | `stats`, `check [--repair]` |
 | Run the engine self-checks | `selftest` |
 | Print the version | `version` |
@@ -50,6 +54,27 @@ requests to commands.
 - **Secrets** come from the environment or `secret_file`, never the TOML (D34).
 - **Throttle** is 20/day and 5/hour by default with jitter; never bypass it (D15).
 - **Exit codes:** 0 ok, 1 partial/miss, 2 usage or hard error.
+
+## Intent -> suggested action
+
+`replies label` stores the intent, and the engine derives `suggested_action`
+from it: interested/meeting-request -> `reply-with-slots`; question ->
+`answer`; objection -> `address-objection`; not-now -> `schedule-later`;
+not-interested/unsubscribe -> `suppress`; bounce -> `investigate-bounce`;
+other -> `review`. (D32, D56)
+
+## Configuration (`outbound.toml`)
+
+The shipped template is normative; grouped by concern:
+- Storage: `vault_dir` (`outbound_data`), `artifacts_dir` (`artifacts`)
+- Time: `timezone` (`UTC` - display, artifact folders, ICS)
+- Limits: `daily_limit` 20, `hourly_limit` 5, `jitter_min_s` 30, `jitter_max_s` 90, `followup_delay_bd` 3
+- SMTP: `smtp_host`, `smtp_port` 587, `smtp_user`, `smtp_tls` (`starttls`|`ssl`), `from_address`, `reply_to`, `list_unsubscribe`
+- IMAP: `imap_host`, `imap_port` 993, `imap_user`, `imap_ssl`, `imap_folder`
+- Secrets: `secret_file` (a `0600` KEY=VALUE file outside the repo holding `OUTBOUND_SMTP_PASSWORD` / `OUTBOUND_IMAP_PASSWORD`)
+- Discovery: `discovery_tool`, `discovery_timeout_s`
+- Network: `tls_verify`, `mx_check`, `max_source_bytes`
+Precedence: CLI flag > environment (`OUTBOUND_*`) > TOML > default. (D52)
 
 ## Workflow
 
