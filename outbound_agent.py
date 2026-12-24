@@ -2697,6 +2697,20 @@ def _web_urls(host: str, port: int, token: str) -> list[str]:
     if host in ("0.0.0.0", "::", "*", ""):
         hosts.append("127.0.0.1")
         try:
+            # The LAN address a phone should use: the source IP this host
+            # would use outbound (a UDP connect sends no traffic). Hostname
+            # resolution often yields only loopback, hence this first.
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.connect(("8.8.8.8", 80))
+                lan = probe.getsockname()[0]
+            finally:
+                probe.close()
+            if lan not in hosts and not ipaddress.ip_address(lan).is_loopback:
+                hosts.append(lan)
+        except OSError:
+            pass
+        try:
             for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
                 ip = info[4][0]
                 if ip not in hosts and not ipaddress.ip_address(ip).is_loopback:
