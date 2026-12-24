@@ -1,6 +1,6 @@
 # outbound-agent
 
-A portable, local-first agent skill for developer outbound: find prospects, write evidence-backed cold emails, send them throttled, and handle replies - from your own terminal.
+A portable, local-first agent skill for developer outbound: find prospects, write evidence-backed cold emails, send them throttled, and handle replies - from your own terminal or phone browser.
 
 It is a deterministic single-file Python engine (`outbound_agent.py`, stdlib only) driven by an AI agent. The agent does the judgment - reading evidence, writing pitches, labeling replies. The engine does the rest: a SQLite vault, evidence checks, the approval queue, the throttle, SMTP/IMAP, and ICS proposals.
 
@@ -44,21 +44,54 @@ python3 outbound_agent.py serve --port 9000 --host 0.0.0.0
 ## Web UI
 
 `serve` is a stdlib-only local server (no new dependencies). It binds
-`0.0.0.0:8765` by default - an unset/0 port scans upward for a free one -
-and prints a startup URL carrying the access token (from
-`OUTBOUND_WEB_TOKEN` or your `0600` secret file, else generated for that
-run). Open it from a phone on the same Wi-Fi: the token exchanges once for
-an HttpOnly cookie. The index mirrors `TODAY.md` grouping
-(send/reply/wait/suppress); a prospect page shows the newest draft
-(To/Subject/body, tap-to-copy), its dossier, evidence links and history,
-with approve/skip/edit forms. There is no send route.
+`0.0.0.0:8765` by default: an unset or `0` port scans upward from 8765 for
+the first free one, while an explicit port (flag, env, or TOML) that is
+occupied exits 2 without scanning. The startup banner prints loopback and
+LAN URLs carrying the access token - from `OUTBOUND_WEB_TOKEN` or your
+`0600` secret file, else generated per run (at least 128 bits, printed
+only there, never logged or shown on a page). A GET with `?token=` exchanges
+it once for an `HttpOnly; SameSite=Strict` cookie (other query parameters
+preserved); anything else gets a plain 401.
+
+- **Index** - each prospect once under its TODAY group (send/reply/wait/
+  suppress, spec 3.108 precedence), or one flat table with
+  `web_landing=all`. Server-side search (`q` over company/person/email),
+  group filter, sort (`id`/`company`/`updated`), and pagination
+  (`page_size` rows, previous/next links, the active filter shown).
+- **Prospect page** - the newest draft per spec 3.109 (newest approved,
+  else newest draft): To/Subject/body as selectable text with a
+  tap-to-copy button (clipboard API, textarea fallback, works with
+  JavaScript off), plus the newest dossier artifact (or `none`), evidence
+  links, and draft/send/reply/meeting counts. A suppressed prospect shows
+  the suppression notice instead of the body. Approve/skip/edit are POST
+  forms conditioned on draft status; web edits run the same body-URL
+  evidence check as `draft add`, and web approve refuses suppressed
+  prospects. There is no send route - dispatch stays the throttled CLI
+  `send`, and Ctrl-C stops the server cleanly.
+
+### Configuring the web UI
 
 Behaviour is harness-configurable through the `web_*` keys in
-`outbound.toml` (presets `bare`/`compact`/`large-text`, landing view,
-default search/group/sort/page size, columns, visible detail sections)
-and re-read per request, so the agent can retune the UI by editing the
-config file when you ask - host, port and token are never changeable from
-the UI or a query string. See spec 13.6 for the full key table.
+`outbound.toml` (full table in spec 13.6), so the agent can retune the UI
+by editing the config file when you ask. Reloadable keys take effect on
+the next request with no restart, and an invalid edit keeps serving the
+last-good config with a warning banner:
+
+- Reloadable: `web_preset=bare` (`bare`/`compact`/`large-text`/`night`),
+  `web_landing=today` (`today`/`all`), `web_default_group=all`,
+  `web_default_query=`, `web_sort=id`, `web_page_size=50` (1-200),
+  `web_columns=full` (`full`/`compact`), `web_sections=dossier,evidence,history`
+  (`audit` accepted as an alias), `web_footer=true` (the footer names the
+  active preset and effective settings).
+- Startup-only: `web_host`, `web_port`, `web_strict=true` (unknown `web_*`
+  keys are rejected by name; `false` warns and ignores them). Editing a
+  startup-only key while serving is ignored with a restart-required
+  banner - and host, port, and token are never settable from the UI or a
+  query string.
+- Per-visit overrides: `?preset=&group=&q=&sort=&page_size=&columns=`
+  (validated; an invalid value is a plain 400). Every key also has an
+  `OUTBOUND_WEB_*` environment mirror. Custom CSS/HTML injection, a send
+  button, and the grouping/auth rules are deliberately not configurable.
 
 ## What you need
 
@@ -79,7 +112,7 @@ the UI or a query string. See spec 13.6 for the full key table.
 - `outbound.toml` - configuration template (no secrets)
 - `skill.md` - the agent's operating manual
 - `outbox/` - the generated operator workspace (git-ignored; never edit it as input)
-- `spec/spec.md` - the frozen contract (revision 19, Amendment 1 included)
+- `spec/spec.md` - the frozen contract (revision 28, Amendments 1-3 included)
 - `tests/` - pytest suite with fake SMTP/IMAP
 
 MIT licensed.
