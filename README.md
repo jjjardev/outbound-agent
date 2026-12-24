@@ -43,7 +43,8 @@ python3 outbound_agent.py serve --port 9000 --host 0.0.0.0
 
 ## Web UI
 
-`serve` is a stdlib-only local server (no new dependencies). It binds
+`serve` is a stdlib-only local server (no new dependencies), also launched
+with the one-command `./serve.sh` wrapper shipped beside the engine. It binds
 `0.0.0.0:8765` by default: an unset or `0` port scans upward from 8765 for
 the first free one, while an explicit port (flag, env, or TOML) that is
 occupied exits 2 without scanning. The startup banner prints loopback and
