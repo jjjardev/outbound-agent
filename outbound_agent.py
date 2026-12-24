@@ -2549,7 +2549,7 @@ class Outbox:
 # CLI gates (suppression, evidence, status) cannot be bypassed. Behaviour is
 # harness-configurable through the bounded web_* keys of 13.6.
 
-WEB_PRESETS = ("bare", "compact", "large-text")
+WEB_PRESETS = ("bare", "compact", "large-text", "night")
 _WEB_DEFAULTS = {
     "web_host": "0.0.0.0", "web_port": 8765, "web_preset": "bare",
     "web_landing": "today", "web_default_group": "all", "web_default_query": "",
@@ -2573,6 +2573,14 @@ _WEB_CSS = {
                 "td,th{border:1px solid #888;padding:.15em .4em;text-align:left}"
                 ".warn{background:#ffe9a8;padding:.3em .5em}"
                 "pre{white-space:pre-wrap;border:1px solid #888;padding:.4em}"),
+    "night": ("body{font-family:system-ui,sans-serif;margin:1em;max-width:70em;"
+              "background:#121212;color:#e8e8e8}"
+              "a{color:#8ab4f8}"
+              "table{border-collapse:collapse;margin:.5em 0}"
+              "td,th{border:1px solid #555;padding:.35em .6em;text-align:left}"
+              ".warn{background:#5c4a12;color:#ffe9a8;padding:.4em .7em}"
+              "pre{white-space:pre-wrap;border:1px solid #555;background:#1e1e1e;"
+              "color:#e8e8e8;padding:.6em}"),
     "large-text": ("body{font-family:system-ui,sans-serif;margin:1.2em;font-size:19px;"
                    "line-height:1.55;max-width:60em}"
                    "table{border-collapse:collapse;margin:.6em 0}"

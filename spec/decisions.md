@@ -5,7 +5,7 @@ Started: 2026-12-22
 Skill version: 0.9.0
 Completeness history: R1 94% → R2 100% → review revision 100% → A1 round 1 100% → A1 cold review r1 100% → A1 cold review r2 100% → A1 cold review r3 100% → A1 cold review r4 100% → A1 cold review r5 100% → A1 cold review r6 100% → A2 round 1 100% → A2 round 1 review 100% → A2 round 2 review 100% → A2 round 3 review 100% → A2 round 4 review 100% → A2 round 5 review 100% → A2 round 6 review 100% → A2 round 7 review 100% → A3 round 1 74% → A3 round 2 100% → A3 cold review r1 100% → A3 cold review r2 100% → A3 cold review r3 100% → A3 cold review r4 100% → A3 freeze rev28 100%
 Status: FROZEN
-Decisions: 343 total, 0 OPEN
+Decisions: 344 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -375,3 +375,5 @@ Decisions: 343 total, 0 OPEN
 - D342 [DECIDED] Pre-freeze abstract shown to the Oracle (increment summary plus rev-27 baseline pin, non-normative) and confirmed; Amendment 3 freezes at revision 28 after cold review rounds 1-6 reached zero findings of any severity (spec/review-findings-a3.md). — source: pre-freeze abstract, round 5
 
 - D343 [DECIDED] Release-mechanics alignment at the 0.6.0 bump, no semantic change: 3.102's historical mention gains the word "version" (the 3.83 form the version checker does not read as a current-version claim), and test_ac118's 0.5.0 pin is scoped to Amendment 2 with the current literal owned by the checker gate and AC-152. — source: release gate, round 5
+
+- D344 [DECIDED] The preset enum gains `night` (dark theme) at the Oracle's request, settable via web_preset and per-visit ?preset=night like every other preset; no other 13.6 surface changes. Rationale: presentation flexibility inside the bounded key set the Oracle asked the harness to drive per request (D300/D305). — source: seed, round 6

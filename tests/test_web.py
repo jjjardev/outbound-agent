@@ -376,3 +376,11 @@ def test_json_envelope_and_sigint(tmp_path, config):
         proc.send_signal(signal.SIGINT)
         rc = proc.wait(timeout=15)
     assert rc == 0
+
+
+def test_night_preset(webserver):
+    _srv, port, _cfg, _vault = webserver
+    status, _h, body = _req(port, "GET", "/?preset=night")
+    assert status == 200
+    assert 'data-preset="night"' in body and "background:#121212" in body
+    assert oa._web_validate({"web_preset": "night"}, True)["web_preset"] == "night"

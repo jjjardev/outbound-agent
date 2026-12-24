@@ -4,7 +4,7 @@
 |---|---|
 | Date | 2026-12-22 |
 | Status | FROZEN (revision 28); Amendment 3 frozen 2026-12-24 |
-| Decisions | 343 (D1 to D343), 0 OPEN |
+| Decisions | 344 (D1 to D344), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -735,7 +735,7 @@ Per-action `data` shapes: `outbox render` is `{outbox_dir, folders, files, prune
 
 ## 13. Amendment 3 (2026-12-24): local web UI with harness-configurable behaviour (revision 28)
 
-Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and cold review rounds 1-6 ended at zero findings (spec/review-findings-a3.md). (D336) (D341) (D343) This is an amendment to the existing spec (D272), decisions continue after D271. Traceability follows D146/D166: §13.1 rules are §3 lines, §13.2 ACs as §7 lines, §13.3 as §9, §13.4 as §8, §13.5 as §4-style non-rules, §13.6 as a §5.1-style config table, and §13.7 as a §5.2-style CLI appendix. The increment scope is a stdlib-only local web UI over the vault with bounded, harness-configurable behaviour and presentation. (D272) (D273) (D275) (D205)
+Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and cold review rounds 1-6 ended at zero findings (spec/review-findings-a3.md). (D336) (D341) (D343) (D344) This is an amendment to the existing spec (D272), decisions continue after D271. Traceability follows D146/D166: §13.1 rules are §3 lines, §13.2 ACs as §7 lines, §13.3 as §9, §13.4 as §8, §13.5 as §4-style non-rules, §13.6 as a §5.1-style config table, and §13.7 as a §5.2-style CLI appendix. The increment scope is a stdlib-only local web UI over the vault with bounded, harness-configurable behaviour and presentation. (D272) (D273) (D275) (D205)
 
 ### 13.1 Normative behavior
 
@@ -752,7 +752,7 @@ Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and 
 - 3.142. Flexible behaviour is exactly the bounded `web_*` key set in §13.6 (preset, landing, default group/query, sort, page size, columns, sections, footer, strict) under the §5.1 precedence; a harness request that maps to no key in the set MUST be reported to the operator, never silently dropped or applied by a side channel (AC-158, manual). (D300) (D305) (D311) (D332)
 - 3.143. `serve` MUST re-read and re-validate the configuration file and environment on every request for the reloadable `web_*` keys only (`web_preset`, `web_landing`, `web_default_group`, `web_default_query`, `web_sort`, `web_page_size`, `web_columns`, `web_sections`, `web_footer`); non-web keys, `web_host`, `web_port`, `web_strict`, and the token stay fixed at startup. A valid edit to a startup-only key mid-run MUST be ignored with a warning banner naming it as restart-required, never silently applied or dropped. A reload that fails validation MUST keep the last-good web config, write an error line to stderr, and show a warning banner naming the problem; an invalid config at startup MUST exit 2 before binding. Under `web_strict=false` an unknown `web_*` key is ignored with a stderr warning, while an invalid value for a known key still falls back to last-good. This validation MUST live in the `serve` path only: other actions ignore `web_*` keys entirely. (D302) (D303) (D310) (D327)
 - 3.144. One-off overrides ride query parameters for that visit only: `preset`, `group`, `q`, `sort`, `page_size`, and `columns` may override config values after the same validation as §13.6, and an invalid override value MUST get a plain 400 page. Security keys (`web_host`, `web_port`, the token, `web_strict`) MUST NOT be settable by query or any UI surface. (D307) (D308)
-- 3.145. Presentation MUST be one of the named presets `bare` (default), `compact`, or `large-text`, each page's `<body>` MUST carry `data-preset="<preset>"`, rendered entirely server-side with inline CSS and no external assets, fonts, or scripts other than the 3.140 copy handler; under about 640px every preset MUST lay out single-column with tables stacked (3.138 rows remain readable without horizontal scrolling). `web_columns=full` MUST show ID, Company, Contact, Role, Group, Draft (subject and status), and Updated; `compact` MUST show Company and Draft only. (D274) (D304) (D288) (D330)
+- 3.145. Presentation MUST be one of the named presets `bare` (default), `compact`, `large-text`, or `night`, each page's `<body>` MUST carry `data-preset="<preset>"`, rendered entirely server-side with inline CSS and no external assets, fonts, or scripts other than the 3.140 copy handler; under about 640px every preset MUST lay out single-column with tables stacked (3.138 rows remain readable without horizontal scrolling). `web_columns=full` MUST show ID, Company, Contact, Role, Group, Draft (subject and status), and Updated; `compact` MUST show Company and Draft only. (D274) (D304) (D288) (D330)
 - 3.146. When `web_footer` is true (the default), every page MUST carry a footer naming the active preset and the effective non-secret web settings (landing, group, sort, page size); when false, no footer is rendered. The token and secrets MUST never appear in any page. (D312) (D328)
 - 3.147. All vault and file content MUST be HTML-escaped before rendering, dossier and thread text MUST stay escaped plain text (never converted from raw HTML, never injected), evidence URLs MUST render as links only with an http or https scheme and as plain text otherwise, and config MUST NOT be able to inject CSS or HTML. Fetched pages and replies remain untrusted data (3.23). (D313) (D42)
 - 3.148. There MUST be no shutdown endpoint; Ctrl-C MUST close the server cleanly and exit 0. (D291)
@@ -815,7 +815,7 @@ Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and 
 |---|---|---|---|---|
 | `web_host` | `0.0.0.0` | `OUTBOUND_WEB_HOST` | Startup-only; never query-settable | (D290) (D308) |
 | `web_port` | unset (scan from 8765; 0 also scans) | `OUTBOUND_WEB_PORT` | Startup-only; an explicit occupied port exits 2 (3.134) | (D282) (D318) |
-| `web_preset` | `bare` | `OUTBOUND_WEB_PRESET` | One of `bare`, `compact`, `large-text`; reloadable | (D304) (D327) |
+| `web_preset` | `bare` | `OUTBOUND_WEB_PRESET` | One of `bare`, `compact`, `large-text`, `night`; reloadable | (D304) (D327) (D344) |
 | `web_landing` | `today` | `OUTBOUND_WEB_LANDING` | One of `today` (3.108 groups), `all` (flat); reloadable | (D283) (D305) (D327) |
 | `web_default_group` | `all` | `OUTBOUND_WEB_DEFAULT_GROUP` | One of `all`, `send`, `reply`, `wait`, `suppress`; reloadable | (D305) (D327) |
 | `web_default_query` | empty | `OUTBOUND_WEB_DEFAULT_QUERY` | Default `q` applied on the index; reloadable | (D305) (D327) |
