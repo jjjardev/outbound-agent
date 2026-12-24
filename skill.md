@@ -35,6 +35,7 @@ config timezone for display, artifacts, and ICS). (D52, D66, D94)
 | Mark a meeting | `calendar mark <id> --status booked` |
 | Manage do-not-contact | `suppress add <email\|domain> --reason R`, `suppress list`, `suppress remove --id N` |
 | Export or delete data | `export --out F`, `purge [--apply] [--include-suppressions]` |
+| Run the local web UI | `serve [--host H] [--port N]` (Amendment 3; see Web UI) |
 | Vault summary / integrity | `stats`, `check [--repair]` |
 | Run the engine self-checks | `selftest` |
 | Print the version | `version` |
@@ -242,6 +243,34 @@ and the dossier reference: the newest `<artifacts_dir>/*/dossier-<prospect-id>.m
 or `none`. `draft add` refuses an address with neither stored-source nor
 adapter provenance, exiting 2 and naming what is missing; the run records it
 and continues. (3.80-3.82, 3.91, D154, D158, D161, D172, D173)
+
+## Local web UI (Amendment 3)
+
+`serve` runs the token-gated stdlib web UI over the vault (spec 3.132-3.152).
+The operator starts it, opens the printed token URL on a phone or browser,
+and triages there: grouped index (send/reply/wait/suppress, the 3.108
+precedence), prospect detail with the copyable newest draft (3.109 selector),
+dossier, evidence links and history, and POST approve/skip/edit forms. There
+is no send button by design - approval in the UI is the same human gate as
+the CLI (D41), and dispatch remains the throttled `send` action.
+
+- **Startup**: `serve [--host H] [--port N]`; unset/0 port scans upward from
+  8765, an explicit occupied port exits 2. With `--json` it prints one
+  `{host, port, urls}` envelope first. Ctrl-C stops it cleanly (exit 0).
+- **Auth**: token from `OUTBOUND_WEB_TOKEN` (env or the 0600 secret file) or
+  ephemeral per run, printed once in the startup URLs. Never put the token
+  in TOML, never log it, never paste it into a page or chat reply body.
+- **Flexible behaviour (your job as harness)**: when the operator asks to
+  change how the UI behaves or looks, edit the `web_*` keys in the config
+  file (spec 13.6 table) - reloadable keys take effect on the next request,
+  no restart; `web_host`/`web_port`/`web_strict` are startup-only (tell the
+  operator a restart is needed). One-off views ride query overrides
+  (`?preset=&group=&q=&sort=&page_size=&columns=`). A request that maps to
+  no key: report it, never invent a side channel (AC-158). Host/port/token
+  are never settable from the UI or a query string.
+- **Safety**: the UI writes only through `DraftQueue` + audit (`web` actor);
+  web edits run the draft-add evidence check and web approve refuses
+  suppressed prospects. Fetched/thread content renders escaped (D42).
 
 ## Workspace and thread assistant (agent-owned)
 

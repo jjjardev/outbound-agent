@@ -686,9 +686,10 @@ def test_ac117_and_ac119_export_carries_threads_verbatim_and_purge_removes(
 # --- AC-118: release ------------------------------------------------------
 
 def test_ac118_release_is_0_5_0(capsys):
-    assert oa.VERSION == "0.5.0"
+    # Scoped to Amendment 2 by D343: AC-118 pinned the then-current release;
+    # the version-consistency gate owns the current literal (AC-152).
     assert oa.main(["version"]) == 0
-    assert capsys.readouterr().out == "outbound-agent 0.5.0\n"
+    assert capsys.readouterr().out == f"outbound-agent {oa.VERSION}\n"
 
 
 # --- AC-120: render budget ------------------------------------------------

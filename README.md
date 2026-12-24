@@ -13,6 +13,7 @@ It is a deterministic single-file Python engine (`outbound_agent.py`, stdlib onl
 5. **Queue** - you approve or skip. Sending is throttled (20/day, 5/hour by default), suppressed addresses are refused, and nothing sends unapproved.
 6. **Replies** - poll IMAP or paste a thread, confirm the intent, and propose meeting slots as ICS - it never books anything itself.
 7. **Workspace** - `outbox render` projects the vault into per-prospect folders (send, dossier, thread, next step) plus TODAY.md, grouped by next action.
+8. **Web UI** - `serve` runs a token-gated local web UI over the same vault: browse the grouped index on your phone, copy a draft, approve/skip/edit. No send button - dispatch stays the throttled CLI step.
 
 ## Install
 
@@ -36,7 +37,28 @@ python3 outbound_agent.py research 1
 python3 outbound_agent.py draft prepare --prospect 1
 python3 outbound_agent.py queue --list
 python3 outbound_agent.py outbox render
+python3 outbound_agent.py serve            # prints token URLs; Ctrl-C stops
+python3 outbound_agent.py serve --port 9000 --host 0.0.0.0
 ```
+
+## Web UI
+
+`serve` is a stdlib-only local server (no new dependencies). It binds
+`0.0.0.0:8765` by default - an unset/0 port scans upward for a free one -
+and prints a startup URL carrying the access token (from
+`OUTBOUND_WEB_TOKEN` or your `0600` secret file, else generated for that
+run). Open it from a phone on the same Wi-Fi: the token exchanges once for
+an HttpOnly cookie. The index mirrors `TODAY.md` grouping
+(send/reply/wait/suppress); a prospect page shows the newest draft
+(To/Subject/body, tap-to-copy), its dossier, evidence links and history,
+with approve/skip/edit forms. There is no send route.
+
+Behaviour is harness-configurable through the `web_*` keys in
+`outbound.toml` (presets `bare`/`compact`/`large-text`, landing view,
+default search/group/sort/page size, columns, visible detail sections)
+and re-read per request, so the agent can retune the UI by editing the
+config file when you ask - host, port and token are never changeable from
+the UI or a query string. See spec 13.6 for the full key table.
 
 ## What you need
 

@@ -19,8 +19,9 @@ D28_ACTIONS = (
     "version",
 )
 
-# Amendment 2 (D208/D228, AC-129): the base set plus `outbox`.
-AMENDED_ACTIONS = D28_ACTIONS + ("outbox",)
+# Amendment 2 (D208/D228, AC-129): the base set plus `outbox`; Amendment 3
+# (D289/D317, AC-139) adds `serve` cumulatively.
+AMENDED_ACTIONS = D28_ACTIONS + ("outbox", "serve")
 
 # Minimal argv that must parse for each action (spec 5.2 syntax column).
 MINIMAL_ARGV = {
@@ -43,6 +44,7 @@ MINIMAL_ARGV = {
     "selftest": ["selftest"],
     "version": ["version"],
     "outbox": ["outbox", "render"],
+    "serve": ["serve"],
 }
 
 # Documented forms from the spec 5.2 CLI appendix that must keep parsing.
@@ -69,6 +71,7 @@ SPEC_FORMS = [
     ["replies", "paste", "--file", "thread.txt"],
     ["replies", "confirm", "1", "--intent", "interested", "--confidence", "0.9"],
     ["outbox", "render"],
+    ["serve", "--host", "127.0.0.1", "--port", "9000"],
     ["calendar", "propose", "1", "--slots-file", "slots.txt"],
     ["calendar", "mark", "1", "--status", "booked"],
     ["suppress", "list"],
@@ -88,7 +91,7 @@ def _subparser_choices(parser):
 
 def test_action_set_is_exactly_d28():
     choices = _subparser_choices(oa.build_parser())
-    assert set(choices) == set(AMENDED_ACTIONS)  # AC-129: D28 plus outbox
+    assert set(choices) == set(AMENDED_ACTIONS)  # AC-139: D28+outbox+serve
     assert set(D28_ACTIONS) <= set(choices)  # AC-74 stays scoped to the base set
     assert "sequence" not in choices  # AC-59: scheduling lives in draft schedule
 

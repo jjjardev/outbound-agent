@@ -10,6 +10,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import http.server
+import html
+import hmac
+import secrets
+import threading
+import traceback
 import ipaddress
 import json
 import os
@@ -27,7 +33,7 @@ import urllib.parse
 from pathlib import Path
 from typing import ClassVar
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 SCHEMA_VERSION = 3
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",
@@ -660,6 +666,14 @@ class Config:
         "solver_url": "OUTBOUND_SOLVER_URL", "solver_urls": "OUTBOUND_SOLVER_URLS",
         "run_budget_s": "OUTBOUND_RUN_BUDGET",
         "outbox_dir": "OUTBOUND_OUTBOX",
+        "web_host": "OUTBOUND_WEB_HOST", "web_port": "OUTBOUND_WEB_PORT",
+        "web_preset": "OUTBOUND_WEB_PRESET", "web_landing": "OUTBOUND_WEB_LANDING",
+        "web_default_group": "OUTBOUND_WEB_DEFAULT_GROUP",
+        "web_default_query": "OUTBOUND_WEB_DEFAULT_QUERY",
+        "web_sort": "OUTBOUND_WEB_SORT", "web_page_size": "OUTBOUND_WEB_PAGE_SIZE",
+        "web_columns": "OUTBOUND_WEB_COLUMNS",
+        "web_sections": "OUTBOUND_WEB_SECTIONS",
+        "web_footer": "OUTBOUND_WEB_FOOTER", "web_strict": "OUTBOUND_WEB_STRICT",
     }
     DEFAULTS_TEXT: ClassVar[str] = (
         '# outbound-agent config (created by first run)\n'
@@ -720,7 +734,9 @@ class Vault:
     def connect(self) -> sqlite3.Connection:
         if self.conn is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.conn = sqlite3.connect(str(self.path))
+            # check_same_thread off: the web UI shares this connection across
+            # handler threads and serializes access with its state lock.
+            self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
@@ -1190,6 +1206,22 @@ def newest_dossier(artifacts_dir, prospect_id: int) -> str | None:
     return str(newest)
 
 
+def _evidence_url_set(conn) -> set:
+    """All stored-evidence URLs exactly as draft add computes them (3.25)."""
+    evidence = set()
+    for r in conn.execute("SELECT origin, text FROM sources"):
+        evidence.add(_canon_url(r["origin"]))
+        evidence |= {_canon_url(u) for u in _urls_in(r["text"] or "")}
+    return evidence
+
+
+def _check_body_evidence(body: str, evidence: set) -> None:
+    for u in _urls_in(body):
+        if _canon_url(u) not in evidence:
+            raise OutboundError(
+                f"body cites {u!r}, which is not stored evidence (D43)")
+
+
 class DraftQueue:
     def __init__(self, vault: Vault, config: Config):
         self.vault, self.config = vault, config
@@ -1255,14 +1287,7 @@ class DraftQueue:
             body = Path(body_file).read_text(encoding="utf-8")
         except OSError as exc:
             raise OutboundError(f"cannot read body file: {exc}")
-        evidence = set()
-        for r in conn.execute("SELECT origin, text FROM sources"):
-            evidence.add(_canon_url(r["origin"]))
-            evidence |= {_canon_url(u) for u in _urls_in(r["text"] or "")}
-        for u in _urls_in(body):
-            if _canon_url(u) not in evidence:
-                raise OutboundError(
-                    f"body cites {u!r}, which is not stored evidence (D43)")
+        _check_body_evidence(body, _evidence_url_set(conn))
         # A2-67: tag the thread reply draft so thread.md can select it (D268).
         context_ref = None
         thread = conn.execute(
@@ -1360,14 +1385,23 @@ class DraftQueue:
         return out
 
     def edit(self, draft_id: int, subject: str | None = None,
-             body_file: str | None = None) -> int:
-        """Edit resets an approved draft to draft (D98)."""
+             body_file: str | None = None,
+             body_text: str | None = None) -> int:
+        """Edit resets an approved draft to draft (D98).
+
+        body_text (3.137) is the web route's text form of body_file; giving
+        both is an error, and the CLI surface stays --body-file only.
+        """
+        if body_file is not None and body_text is not None:
+            raise OutboundError("edit takes body_file or body_text, not both")
         conn = self.vault.connect()
         row = conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
         if row is None:
             raise OutboundError(f"unknown draft {draft_id}")
         new_subject = subject if subject is not None else row["subject"]
-        if body_file is not None:
+        if body_text is not None:
+            body = body_text
+        elif body_file is not None:
             try:
                 body = Path(body_file).read_text(encoding="utf-8")
             except OSError as exc:
@@ -2508,6 +2542,744 @@ class Outbox:
         return "\n".join(lines) + "\n"
 
 
+
+# --- Local web UI (Amendment 3, 3.132-3.152) --------------------------------
+# A token-gated, stdlib-only browser surface over the vault. It reads the
+# vault fresh per request and writes only through DraftQueue methods, so the
+# CLI gates (suppression, evidence, status) cannot be bypassed. Behaviour is
+# harness-configurable through the bounded web_* keys of 13.6.
+
+WEB_PRESETS = ("bare", "compact", "large-text")
+_WEB_DEFAULTS = {
+    "web_host": "0.0.0.0", "web_port": 8765, "web_preset": "bare",
+    "web_landing": "today", "web_default_group": "all", "web_default_query": "",
+    "web_sort": "id", "web_page_size": 50, "web_columns": "full",
+    "web_sections": ["dossier", "evidence", "history"],
+    "web_footer": True, "web_strict": True,
+}
+_WEB_STARTUP_ONLY = ("web_host", "web_port", "web_strict")
+_WEB_RELOADABLE = ("web_preset", "web_landing", "web_default_group",
+                   "web_default_query", "web_sort", "web_page_size",
+                   "web_columns", "web_sections", "web_footer")
+_WEB_GROUPS = ("send", "reply", "wait", "suppress")
+_WEB_CSS = {
+    "bare": ("body{font-family:system-ui,sans-serif;margin:1em;max-width:70em}"
+             "table{border-collapse:collapse;margin:.5em 0}"
+             "td,th{border:1px solid #888;padding:.35em .6em;text-align:left}"
+             ".warn{background:#ffe9a8;padding:.4em .7em}"
+             "pre{white-space:pre-wrap;border:1px solid #888;padding:.6em}"),
+    "compact": ("body{font-family:system-ui,sans-serif;margin:.6em;font-size:13px}"
+                "table{border-collapse:collapse;margin:.3em 0}"
+                "td,th{border:1px solid #888;padding:.15em .4em;text-align:left}"
+                ".warn{background:#ffe9a8;padding:.3em .5em}"
+                "pre{white-space:pre-wrap;border:1px solid #888;padding:.4em}"),
+    "large-text": ("body{font-family:system-ui,sans-serif;margin:1.2em;font-size:19px;"
+                   "line-height:1.55;max-width:60em}"
+                   "table{border-collapse:collapse;margin:.6em 0}"
+                   "td,th{border:1px solid #888;padding:.5em .8em;text-align:left}"
+                   ".warn{background:#ffe9a8;padding:.5em .8em}"
+                   "pre{white-space:pre-wrap;border:1px solid #888;padding:.8em}"),
+}
+_WEB_MAX_BODY = 1_000_000
+
+
+def _web_bool(key: str, val) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+    raise OutboundError(f"web config {key}: expected true/false, got {val!r}")
+
+
+def _web_int(key: str, val, lo: int, hi: int) -> int:
+    if isinstance(val, bool):
+        raise OutboundError(f"web config {key}: expected integer, got {val!r}")
+    if isinstance(val, str):
+        try:
+            val = int(val.strip(), 10)
+        except ValueError:
+            raise OutboundError(
+                f"web config {key}: expected integer, got {val!r}") from None
+    if not isinstance(val, int) or not lo <= val <= hi:
+        raise OutboundError(
+            f"web config {key}: expected integer {lo}-{hi}, got {val!r}")
+    return val
+
+
+def _web_choice(key: str, val, allowed) -> str:
+    if not isinstance(val, str) or val not in allowed:
+        raise OutboundError(
+            f"web config {key}: expected one of {', '.join(allowed)}, got {val!r}")
+    return val
+
+
+def _web_validate(values: dict, strict: bool) -> dict:
+    """Normalize the web_* keys (3.141-3.144); empty strings count as unset."""
+    unknown = sorted(k for k in values
+                      if k.startswith("web_") and k not in _WEB_DEFAULTS)
+    if unknown and strict:
+        raise OutboundError(f"unknown web config key {unknown[0]!r} (strict)")
+
+    def raw(key):
+        val = values.get(key, _WEB_DEFAULTS[key])
+        if isinstance(val, str) and val == "":
+            return _WEB_DEFAULTS[key]
+        return val
+
+    out = {}
+    host = raw("web_host")
+    if not isinstance(host, str) or not host.strip():
+        raise OutboundError(f"web config web_host: expected a host, got {host!r}")
+    out["web_host"] = host.strip()
+    out["web_port"] = _web_int("web_port", raw("web_port"), 0, 65535)
+    out["web_preset"] = _web_choice("web_preset", raw("web_preset"), WEB_PRESETS)
+    out["web_landing"] = _web_choice(
+        "web_landing", raw("web_landing"), ("today", "all"))
+    out["web_default_group"] = _web_choice(
+        "web_default_group", raw("web_default_group"), ("all",) + _WEB_GROUPS)
+    query = raw("web_default_query")
+    if not isinstance(query, str):
+        raise OutboundError(
+            f"web config web_default_query: expected a string, got {query!r}")
+    out["web_default_query"] = query
+    out["web_sort"] = _web_choice(
+        "web_sort", raw("web_sort"), ("id", "company", "updated"))
+    out["web_page_size"] = _web_int("web_page_size", raw("web_page_size"), 1, 200)
+    out["web_columns"] = _web_choice(
+        "web_columns", raw("web_columns"), ("full", "compact"))
+    sections_raw = raw("web_sections")
+    if isinstance(sections_raw, str):
+        parts = [p.strip() for p in sections_raw.split(",") if p.strip()]
+    elif isinstance(sections_raw, (list, tuple)):
+        parts = [str(p).strip() for p in sections_raw if str(p).strip()]
+    else:
+        raise OutboundError(
+            f"web config web_sections: expected a list, got {sections_raw!r}")
+    sections = []
+    for part in parts:
+        name = "history" if part == "audit" else part  # D334 alias
+        if name not in ("dossier", "evidence", "history"):
+            raise OutboundError(f"web config web_sections: unknown section {part!r}")
+        if name not in sections:
+            sections.append(name)
+    out["web_sections"] = sections
+    out["web_footer"] = _web_bool("web_footer", raw("web_footer"))
+    out["web_strict"] = _web_bool("web_strict", raw("web_strict"))
+    return out
+
+
+def _toml_raw(path) -> dict:
+    import tomllib
+    try:
+        with open(path, "rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+
+def _resolve_web_token(config: Config) -> str:
+    try:
+        token = _secret("OUTBOUND_WEB_TOKEN", config)
+    except OutboundError:
+        token = secrets.token_urlsafe(32)
+    if len(token) < 16:
+        raise OutboundError(
+            "OUTBOUND_WEB_TOKEN must be at least 16 characters (3.135)")
+    return token
+
+
+def _web_urls(host: str, port: int, token: str) -> list[str]:
+    hosts = []
+    if host in ("0.0.0.0", "::", "*", ""):
+        hosts.append("127.0.0.1")
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if ip not in hosts and not ipaddress.ip_address(ip).is_loopback:
+                    hosts.append(ip)
+        except (socket.gaierror, OSError):
+            pass
+    else:
+        hosts.append(host)
+    urls = []
+    for h in hosts:
+        disp = f"[{h}]" if ":" in h and not h.startswith("[") else h
+        urls.append(f"http://{disp}:{port}/?token={urllib.parse.quote(token, safe='')}")
+    return urls
+
+
+class _WebState:
+    """Startup snapshot + last-good reloadable config (3.143), lock-guarded.
+
+    The vault connection is shared across handler threads (check_same_thread
+    is off in Vault.connect), so every request runs under this lock.
+    """
+
+    def __init__(self, vault: Vault, config: Config, token: str, startup: dict,
+                 file_startup: dict | None = None):
+        self.vault, self.config, self.token = vault, config, token
+        self.startup = startup
+        # Startup-only diffs compare against the file/env snapshot, not the
+        # CLI-overridden startup values, or --host/--port warn on every page.
+        self.file_startup = file_startup or startup
+        self.last_good = {k: startup[k] for k in _WEB_RELOADABLE}
+        self.warning = ""
+        self.lock = threading.Lock()
+
+    def reload(self) -> dict:
+        """Re-read config; on error keep last-good and set the banner warning."""
+        try:
+            fresh = Config(self.config.path)
+            values = fresh.load()
+            cand = _web_validate(values, self.startup["web_strict"])
+        except OutboundError as exc:
+            self.warning = f"Web config error: {exc} (serving last-good config)"
+            print(f"web config reload failed: {exc}", file=sys.stderr)
+            return dict(self.last_good)
+        warns = [f"{k} changed; restart required (ignored)"
+                 for k in _WEB_STARTUP_ONLY
+                 if cand[k] != self.file_startup[k]]
+        self.last_good = {k: cand[k] for k in _WEB_RELOADABLE}
+        self.warning = "; ".join(warns)
+        return dict(self.last_good)
+
+
+def _web_display_draft(conn, prospect_id: int):
+    """3.109 selector as scoped by 3.139: newest approved else newest draft."""
+    row = conn.execute(
+        "SELECT * FROM drafts WHERE prospect_id = ? AND status = 'approved' "
+        "ORDER BY id DESC LIMIT 1", (prospect_id,)).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT * FROM drafts WHERE prospect_id = ? AND status = 'draft' "
+            "ORDER BY id DESC LIMIT 1", (prospect_id,)).fetchone()
+    return row
+
+
+def _web_evidence_links(conn, prospect) -> list[str]:
+    """3.139 evidence set: signals walk, Source Links URLs, evidence_refs origins."""
+    urls: list[str] = []
+
+    def add(u):
+        if isinstance(u, str) and u not in urls:
+            parsed = urllib.parse.urlsplit(u)
+            if parsed.scheme in ("http", "https") and parsed.netloc:
+                urls.append(u)
+
+    def walk(node):
+        if isinstance(node, str):
+            add(node)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+        elif isinstance(node, dict):
+            for item in node.values():
+                walk(item)
+
+    try:
+        walk(json.loads(prospect["signals_json"] or "[]"))
+    except (json.JSONDecodeError, TypeError):
+        pass
+    for row in conn.execute(
+            "SELECT note_md, evidence_refs FROM research WHERE prospect_id = ? "
+            "ORDER BY id", (prospect["id"],)):
+        note = row["note_md"] or ""
+        marker = "## Source Links"
+        segment = note.split(marker, 1)[1] if marker in note else ""
+        for u in re.findall(r"https?://[^\s)\]}<>\"']+", segment):
+            add(u.rstrip(".,;"))
+        for ref in (row["evidence_refs"] or "").split(","):
+            ref = ref.strip()
+            if ref.isdigit():
+                src = conn.execute(
+                    "SELECT origin FROM sources WHERE id = ?", (int(ref),)).fetchone()
+                if src is not None:
+                    add(src["origin"])
+    return urls
+
+
+def _web_sanitize(message: str) -> str:
+    """3.149: absolute paths in engine messages render as their basename."""
+    return re.sub(r"(?<![\w:])/(?:[^\s/]+/)+([^\s/]+)", r"\1", message)
+
+
+def _make_web_server(vault: Vault, config: Config, host: str, port: int,
+                     token: str, startup: dict, file_startup: dict | None = None):
+    state = _WebState(vault, config, token, startup, file_startup)
+    queue = DraftQueue(vault, config)
+    outbox = Outbox(vault, config)
+
+    def esc(value) -> str:
+        return html.escape("" if value is None else str(value), quote=True)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002 - stdlib signature
+            pass
+
+        # -- plumbing ---------------------------------------------------
+        def _respond(self, code, body, extra=None, close=False):
+            data = body.encode("utf-8") if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            if close:
+                self.send_header("Connection", "close")
+                self.close_connection = True
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+            path = urllib.parse.urlsplit(self.path).path
+            print(f"{self.command} {path} {code}", file=sys.stderr)
+
+        def _plain(self, code, title, detail=""):
+            body = (f"<!doctype html><title>{esc(title)}</title>"
+                    f"<h1>{esc(title)}</h1>"
+                    + (f"<p>{esc(detail)}</p>" if detail else "")
+                    + '<p><a href="/">Back to index</a></p>')
+            self._respond(code, body, close=True)
+
+        def _authed(self, qs):
+            cookie = ""
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                part = part.strip()
+                if part.startswith("outbound_web="):
+                    cookie = part[len("outbound_web="):]
+            qtokens = qs.get("token") or []
+            qt = qtokens[0] if qtokens else None
+            if qt and hmac.compare_digest(qt, token):
+                return "param"
+            if cookie and hmac.compare_digest(cookie, token):
+                return "cookie"
+            return None
+
+        def _page(self, title, content, web, warning=""):
+            banner = (f'<p class="warn">{esc(warning)}</p>' if warning else "")
+            footer = ""
+            if web["web_footer"]:
+                footer = (f"<hr><footer>preset={esc(web['web_preset'])} "
+                          f"landing={esc(web['web_landing'])} "
+                          f"group={esc(web['_group'])} sort={esc(web['_sort'])} "
+                          f"page_size={web['web_page_size']}</footer>")
+            return ("<!doctype html><html><head><meta charset=\"utf-8\">"
+                    f"<title>{esc(title)}</title>"
+                    f"<style>{_WEB_CSS[web['web_preset']]}</style></head>"
+                    f"<body data-preset=\"{esc(web['web_preset'])}\">"
+                    f"{banner}{content}{footer}</body></html>")
+
+        def _query_override(self, qs, name, current, allowed=None, lo=None, hi=None):
+            if name not in qs:
+                return current
+            raw = qs[name][0]
+            if allowed is not None:
+                if raw not in allowed:
+                    raise OutboundError(f"invalid {name} override {raw!r}")
+                return raw
+            return _web_int(name, raw, lo, hi)
+
+        # -- pages --------------------------------------------------------
+        def _index(self, qs, web):
+            web = dict(web)
+            if True:
+                web["web_preset"] = self._query_override(
+                    qs, "preset", web["web_preset"], WEB_PRESETS)
+                web["_group"] = self._query_override(
+                    qs, "group", web["web_default_group"], ("all",) + _WEB_GROUPS)
+                web["_sort"] = self._query_override(
+                    qs, "sort", web["web_sort"], ("id", "company", "updated"))
+                web["web_page_size"] = self._query_override(
+                    qs, "page_size", web["web_page_size"], None, 1, 200)
+                web["web_columns"] = self._query_override(
+                    qs, "columns", web["web_columns"], ("full", "compact"))
+                page = _web_int("page", qs["page"][0], 1, 1 << 30) if "page" in qs else 1
+            q = qs["q"][0] if "q" in qs else web["web_default_query"]
+            conn = vault.connect()
+            rows = []
+            for p in conn.execute("SELECT * FROM prospects").fetchall():
+                if q and q.lower() not in (
+                        (p["company"] or "") + " " + (p["person"] or "") + " "
+                        + (p["email"] or "")).lower():
+                    continue
+                group, _label = outbox._group(conn, p)
+                draft = _web_display_draft(conn, p["id"])
+                rows.append((p, group, draft))
+            if web["_group"] != "all":
+                rows = [r for r in rows if r[1] == web["_group"]]
+            if web["_sort"] == "company":
+                rows.sort(key=lambda r: ((r[0]["company"] or "").lower(), r[0]["id"]))
+            elif web["_sort"] == "updated":
+                rows.sort(key=lambda r: (r[0]["updated_at"] or "", r[0]["id"]),
+                          reverse=True)
+            else:
+                rows.sort(key=lambda r: r[0]["id"])
+            total = len(rows)
+            size = web["web_page_size"]
+            start = (page - 1) * size
+            page_rows = rows[start:start + size]
+            full = web["web_columns"] == "full"
+
+            def draft_cell(draft):
+                if draft is None:
+                    return "(no draft)"
+                return f"{esc(draft['subject'])} [{esc(draft['status'])}]"
+
+            def row_html(r):
+                p, group, draft = r
+                cells = [f'<a href="/p/{p["id"]}">{esc(p["company"] or p["id"])}</a>']
+                if full:
+                    cells += [esc(p["email"] or ""), esc(p["role"] or ""),
+                              esc(group)]
+                cells.append(draft_cell(draft))
+                if full:
+                    cells.append(esc(p["updated_at"] or ""))
+                return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+
+            def header_row():
+                cols = ["Company"] + (
+                    ["Contact", "Role", "Group"] if full else []) + ["Draft"] + (
+                    ["Updated"] if full else [])
+                return ("<tr>" + "".join(f"<th>{c}</th>" for c in cols) + "</tr>")
+
+            def params_for(pg):
+                keep = [(k, v) for k, vs in qs.items() if k != "token"
+                        for v in vs if k != "page"]
+                keep.append(("page", str(pg)))
+                return "?" + urllib.parse.urlencode(keep)
+
+            parts = ['<form method="get" action="/">'
+                     f'<input name="q" value="{esc(q)}" placeholder="search">'
+                     f'<select name="group">'
+                     + "".join(
+                         f'<option value="{g}"'
+                         f'{" selected" if web["_group"] == g else ""}>{g}</option>'
+                         for g in ("all",) + _WEB_GROUPS)
+                     + '</select><select name="sort">'
+                     + "".join(
+                         f'<option value="{s}"'
+                         f'{" selected" if web["_sort"] == s else ""}>{s}</option>'
+                         for s in ("id", "company", "updated"))
+                     + '</select><button type="submit">Search</button></form>']
+            parts.append(
+                f"<p>Filter: q={esc(q) or '(any)'} group={esc(web['_group'])} "
+                f"sort={esc(web['_sort'])} page={page} of "
+                f"{max(1, -(-total // size))} ({total} prospects)</p>")
+            if not page_rows:
+                parts.append("<p>(none)</p>")
+            elif web["web_landing"] == "today" and web["_group"] == "all":
+                for g in _WEB_GROUPS:
+                    grp = [r for r in page_rows if r[1] == g]
+                    if grp:
+                        parts.append(f"<h2>{esc(g)}</h2><table>{header_row()}"
+                                     + "".join(row_html(r) for r in grp) + "</table>")
+            else:
+                parts.append(f"<table>{header_row()}"
+                             + "".join(row_html(r) for r in page_rows) + "</table>")
+            nav = []
+            if page > 1:
+                nav.append(f'<a href="/{params_for(page - 1)}">previous</a>')
+            if start + size < total:
+                nav.append(f'<a href="/{params_for(page + 1)}">next</a>')
+            if nav:
+                parts.append("<p>" + " | ".join(nav) + "</p>")
+            self._respond(200, self._page("Outbound Agent", "".join(parts), web,
+                                          state.warning))
+
+        def _detail(self, pid, web):
+            conn = vault.connect()
+            p = conn.execute("SELECT * FROM prospects WHERE id = ?", (pid,)).fetchone()
+            if p is None:
+                self._plain(404, "Not found", f"unknown prospect {pid}")
+                return
+            web = dict(web)
+            web["_group"] = web.get("_group") or web["web_default_group"]
+            web["_sort"] = web.get("_sort") or web["web_sort"]
+            group, _label = outbox._group(conn, p)
+            draft = _web_display_draft(conn, p["id"])
+            suppressed, reason = (outbox._suppression_reason(p["email"])
+                                          if p["email"] else (False, None))
+            email = p["email"] or "(none)"
+            out = [f"<h1>{esc(p['company'] or pid)}</h1>",
+                   f"<p>Group: {esc(group)} | Status: {esc(p['status'])}"
+                   f" | Role: {esc(p['role'] or 'unknown')}</p>"]
+            if suppressed:
+                subject_line = draft["subject"] if draft is not None else "(none)"
+                body_text = f"Suppressed: {email} ({reason or ''})"
+                out.append(f"<p>To: {esc(email)}<br>Subject: {esc(subject_line)}</p>"
+                           f"<pre>{esc(body_text)}</pre>"
+                           f"<p>{esc(reason or 'suppressed')}</p>")
+            elif draft is not None:
+                out.append(f"<p>To: {esc(email)}<br>Subject: {esc(draft['subject'])}"
+                           f"<br>Status: {esc(draft['status'])}</p>"
+                           f"<pre id=\"body\">{esc(draft['body_md'])}</pre>"
+                           '<p><button type="button" onclick="copyBody()">Copy body</button></p>'
+                           "<script>function copyBody(){var t=document.getElementById('body');"
+                           "var s=t.innerText;if(navigator.clipboard){navigator.clipboard.writeText(s);}"
+                           "else{var a=document.createElement('textarea');a.value=s;"
+                           "document.body.appendChild(a);a.select();document.execCommand('copy');"
+                           "document.body.removeChild(a);}}</script>")
+                forms = []
+                if draft["status"] == "draft":
+                    forms.append(
+                        f'<form method="post" action="/draft/{draft["id"]}/approve">'
+                        '<button type="submit">Approve</button></form>')
+                if draft["status"] in ("draft", "approved"):
+                    forms.append(
+                        f'<form method="post" action="/draft/{draft["id"]}/skip">'
+                        '<button type="submit">Skip</button></form>')
+                forms.append(f'<a href="/draft/{draft["id"]}/edit">Edit draft</a>')
+                out.append("".join(forms))
+            else:
+                out.append(f"<p>To: {esc(email)}<br>Subject: (none)</p>"
+                           "<pre>No draft.</pre>")
+            if "history" in web["web_sections"]:
+                counts = []
+                for label, sql in (
+                        ("drafts", "SELECT COUNT(*) FROM drafts WHERE prospect_id = ?"),
+                        ("sends", "SELECT COUNT(*) FROM sends s JOIN drafts d "
+                                  "ON d.id = s.draft_id WHERE d.prospect_id = ?"),
+                        ("replies", "SELECT COUNT(*) FROM replies WHERE prospect_id = ?"),
+                        ("meetings", "SELECT COUNT(*) FROM meetings m JOIN replies r "
+                                     "ON r.id = m.reply_id WHERE r.prospect_id = ?")):
+                    n = conn.execute(sql, (pid,)).fetchone()[0]
+                    counts.append(f"{label}: {n}")
+                out.append("<h2>History</h2><p>" + " | ".join(counts) + "</p>")
+            if "evidence" in web["web_sections"]:
+                items = []
+                for u in _web_evidence_links(conn, p):
+                    parsed = urllib.parse.urlsplit(u)
+                    if parsed.scheme in ("http", "https"):
+                        items.append(f'<li><a href="{esc(u)}">{esc(u)}</a></li>')
+                    else:
+                        items.append(f"<li>{esc(u)}</li>")
+                out.append("<h2>Evidence</h2><ul>" + "".join(items) + "</ul>")
+            if "dossier" in web["web_sections"]:
+                path = newest_dossier(
+                    config.get("artifacts_dir", "artifacts") or "artifacts", pid)
+                text = "none"
+                if path:
+                    try:
+                        text = Path(path).read_text(encoding="utf-8")
+                    except OSError:
+                        text = "none"
+                out.append(f"<h2>Dossier</h2><pre>{esc(text)}</pre>")
+            self._respond(200, self._page(str(p["company"] or pid), "".join(out),
+                                          web, state.warning))
+
+        def _edit_form(self, did, web):
+            try:
+                draft = queue.show(did)
+            except OutboundError as exc:
+                self._plain(404, "Not found", str(exc))
+                return
+            web = dict(web)
+            web["_group"] = web.get("_group") or web["web_default_group"]
+            web["_sort"] = web.get("_sort") or web["web_sort"]
+            content = (
+                f"<h1>Edit draft {did}</h1>"
+                f'<form method="post" action="/draft/{did}/edit">'
+                f'<p>Subject <input name="subject" value="{esc(draft["subject"])}" '
+                'size="80"></p>'
+                f'<textarea name="body" rows="25" cols="90">{esc(draft["body_md"])}</textarea>'
+                '<p><button type="submit">Save</button></p></form>')
+            self._respond(200, self._page(f"Edit draft {did}", content, web,
+                                          state.warning))
+
+        # -- dispatch -----------------------------------------------------
+        def _handle(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            via = self._authed(qs)
+            if via is None:
+                self._plain(401, "Unauthorized", "valid token or cookie required")
+                return
+            set_cookie = bool(qs.get("token")) and via == "param"
+            cookie_hdr = {"Set-Cookie": f"outbound_web={token}; HttpOnly; "
+                                         "SameSite=Strict; Path=/"}
+            if self.command == "GET" and via == "param" and qs.get("token"):
+                rest = [(k, v) for k, vs in qs.items() if k != "token" for v in vs]
+                target = parsed.path + (
+                    "?" + urllib.parse.urlencode(rest) if rest else "")
+                self._respond(302, "", {"Location": target, **cookie_hdr})
+                return
+            with state.lock:
+                web = dict(state.startup)
+                web.update(state.reload())
+                web["_group"] = web["web_default_group"]
+                web["_sort"] = web["web_sort"]
+                try:
+                    self._dispatch(parsed.path, qs, web, cookie_hdr if set_cookie else {})
+                except OutboundError as exc:
+                    body = ("<!doctype html><title>Error</title><h1>Error</h1>"
+                            f"<p>{esc(_web_sanitize(str(exc)))}</p>"
+                            '<p><a href="/">Back to index</a></p>')
+                    self._respond(400, body, cookie_hdr if set_cookie else {},
+                                  close=True)
+                except Exception:  # noqa: BLE001 - 3.149 catch-all
+                    traceback.print_exc(file=sys.stderr)
+                    self._respond(500, "<!doctype html><title>Error</title>"
+                                      "<h1>internal error</h1>", close=True)
+
+        def _dispatch(self, path, qs, web, extra):
+            m_mut = re.fullmatch(r"/draft/(\d+)/(approve|skip|edit)", path)
+            m_edit = re.fullmatch(r"/draft/(\d+)/edit", path)
+            m_prospect = re.fullmatch(r"/p/(\d+)", path)
+            is_get_route = path == "/" or m_prospect or m_edit
+            if self.command == "GET" and m_mut and not m_edit:
+                self._plain(405, "Method not allowed", "mutations are POST-only")
+                return
+            if self.command == "POST":
+                if not m_mut:
+                    if is_get_route:
+                        self._plain(405, "Method not allowed")
+                    else:
+                        self._plain(404, "Not found", f"unknown route {path}")
+                    return
+                self._post_action(int(m_mut.group(1)), m_mut.group(2), web, extra)
+                return
+            if self.command != "GET":
+                self._plain(405, "Method not allowed")
+                return
+            if path == "/":
+                self._index(qs, web)
+            elif m_prospect:
+                self._detail(int(m_prospect.group(1)), web)
+            elif m_edit:
+                self._edit_form(int(m_edit.group(1)), web)
+            else:
+                self._plain(404, "Not found", f"unknown route {path}")
+
+        def _post_action(self, did, verb, web, extra):
+            ctype = (self.headers.get("Content-Type") or "")
+            if ctype.split(";", 1)[0].strip().lower() != \
+                    "application/x-www-form-urlencoded":
+                self._plain(400, "Bad request",
+                            "form content-type required")
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._plain(400, "Bad request", "invalid Content-Length")
+                return
+            if length > _WEB_MAX_BODY:
+                self._plain(413, "Payload too large", "body exceeds 1,000,000 bytes")
+                return
+            raw = self.rfile.read(length) if length > 0 else b""
+            if len(raw) != length:
+                self._plain(400, "Bad request", "truncated body")
+                return
+            try:
+                form = urllib.parse.parse_qs(
+                    raw.decode("utf-8"), keep_blank_values=True)
+            except (UnicodeDecodeError, ValueError):
+                self._plain(400, "Bad request", "body is not utf-8 form data")
+                return
+            conn = vault.connect()
+            try:
+                draft = queue.show(did)
+            except OutboundError as exc:
+                self._plain(404, "Not found", str(exc))
+                return
+            prospect = conn.execute(
+                "SELECT * FROM prospects WHERE id = ?",
+                (draft["prospect_id"],)).fetchone()
+            if verb == "approve":
+                if prospect is not None and prospect["email"] and \
+                        vault.is_suppressed(prospect["email"]):
+                    raise OutboundError("prospect is suppressed; "
+                                        "approval refused (3.136)")
+                ids = queue.approve([did])
+                append_audit(vault, "web", "approve", {"ids": ids})
+            elif verb == "skip":
+                ids = queue.skip([did])
+                if not ids:
+                    raise OutboundError("draft cannot be skipped (wrong status)")
+                append_audit(vault, "web", "skip", {"ids": ids})
+            else:  # edit
+                subject = form.get("subject", [draft["subject"]])[0]
+                body = form.get("body", [draft["body_md"]])[0]
+                _check_body_evidence(body, _evidence_url_set(conn))
+                queue.edit(did, subject=subject, body_text=body)
+                append_audit(vault, "web", "edit", {"ids": [did]})
+            pid = draft["prospect_id"]
+            self._respond(302, "", {"Location": f"/p/{pid}", **(extra or {})})
+
+        do_GET = _handle
+        do_POST = _handle
+        do_PUT = _handle
+        do_DELETE = _handle
+        do_HEAD = _handle
+
+    httpd = http.server.ThreadingHTTPServer((host, port), Handler)
+    httpd.daemon_threads = True
+    httpd.web_state = state
+    return httpd
+
+
+def _bind_web_server(vault, config, host, port, explicit, token, startup,
+                     file_startup=None):
+    """Bind per 3.134: explicit ports never scan; unset/0 scans from 8765."""
+    if explicit:
+        try:
+            return _make_web_server(vault, config, host, port, token, startup,
+                                    file_startup)
+        except OSError as exc:
+            raise OutboundError(
+                f"cannot bind {host}:{port}: {exc.strerror or exc}") from None
+    start = port or 8765
+    for candidate in range(start, 65536):
+        try:
+            return _make_web_server(
+                vault, config, host, candidate, token, startup, file_startup)
+        except OSError:
+            continue
+    raise OutboundError(f"no free port at or above {start}")
+
+
+def cmd_serve(args):
+    cfg, vault = _context(args)
+    values = dict(cfg.values)
+    if getattr(args, "host", None) is not None:
+        values["web_host"] = args.host
+    if getattr(args, "port", None) is not None:
+        values["web_port"] = args.port
+    strict = _web_bool("web_strict", values.get("web_strict", True))
+    startup = _web_validate(values, strict)
+    explicit_port = (
+        getattr(args, "port", None) is not None
+        or bool(os.environ.get("OUTBOUND_WEB_PORT"))
+        or "web_port" in _toml_raw(cfg.path))
+    if startup["web_port"] == 0:
+        explicit_port = False
+    token = _resolve_web_token(cfg)
+    file_startup = _web_validate(dict(cfg.values), strict)
+    server = _bind_web_server(
+        vault, cfg, startup["web_host"], startup["web_port"],
+        explicit_port, token, startup, file_startup)
+    host, port = server.server_address[0], server.server_address[1]
+    urls = _web_urls(startup["web_host"], port, token)
+    if getattr(args, "json", False):
+        print(json.dumps(_envelope(
+            "serve", data={"host": host, "port": port, "urls": urls}),
+            ensure_ascii=False), flush=True)
+    else:
+        for u in urls:
+            print(f"outbound-agent web UI: {u}", file=sys.stderr)
+        print("token is in the startup URL only; Ctrl-C stops", file=sys.stderr)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    print("web UI stopped", file=sys.stderr)
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="outbound-agent", description=__doc__.splitlines()[0])
     p.add_argument("--config", default=DEFAULT_CONFIG)
@@ -2574,6 +3346,19 @@ def build_parser() -> argparse.ArgumentParser:
     ob = add("outbox")
     ob.add_argument("verb", choices=["render"])
 
+    sv = add("serve")
+    sv.add_argument("--host", default=None,
+                    help="bind host (default web_host, else 0.0.0.0)")
+    sv.add_argument("--port", type=int, default=None,
+                    help="bind port (explicit occupied port exits 2; "
+                         "unset/0 scans upward from 8765)")
+    sv.epilog = ("web_* config keys (13.6): web_host=0.0.0.0 web_port=8765 "
+                 "web_preset=bare web_landing=today web_default_group=all "
+                 "web_default_query= web_sort=id web_page_size=50 "
+                 "web_columns=full web_sections=dossier,evidence,history "
+                 "web_footer=true web_strict=true; token from "
+                 "OUTBOUND_WEB_TOKEN env or secret_file, never TOML")
+
     ca = add("calendar")
     ca.add_argument("verb", choices=["propose", "mark"])
     ca.add_argument("target_id", nargs="?", type=int)
@@ -2609,7 +3394,7 @@ DISPATCH = {
     "replies": "cmd_replies", "calendar": "cmd_calendar", "suppress": "cmd_suppress",
     "export": "cmd_export", "purge": "cmd_purge", "stats": "cmd_stats",
     "check": "cmd_check", "selftest": "cmd_selftest", "version": "cmd_version",
-    "outbox": "cmd_outbox",
+    "outbox": "cmd_outbox", "serve": "cmd_serve",
 }
 
 

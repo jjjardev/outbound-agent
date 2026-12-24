@@ -5,6 +5,34 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
+### Added
+- Local web UI: `serve [--host H] [--port N]` runs a token-gated, stdlib-only
+  HTTP server over the vault (spec 13.132-3.152, D272-D342). A phone on the
+  same Wi-Fi can browse the TODAY-grouped prospect index, open a prospect
+  with its copyable draft, dossier and evidence, and approve/skip/edit via
+  POST forms. There is deliberately no send button; dispatch stays the
+  throttled CLI `send`. Unset/0 ports scan upward from 8765; explicit ports
+  fail hard when occupied; the token comes from `OUTBOUND_WEB_TOKEN`/the
+  0600 secret file or is generated ephemerally at startup (printed once,
+  never logged), exchanged once for an HttpOnly cookie.
+- Harness-flexible behaviour: the bounded `web_*` config keys of spec 13.6
+  (preset, landing, default group/query, sort, page size, columns, visible
+  detail sections, footer, strict) are re-read per request, so the agent
+  can retune the UI per user request by editing `outbound.toml` - no code
+  edits, no restart for reloadable keys, last-good config on a bad edit.
+  One-off overrides ride query parameters; host/port/token are never
+  settable from the UI or query.
+
+### Changed
+- The action set gains `serve` (cumulative D28 + `outbox` + `serve`);
+  NG-4/3.86/AC-104 are scoped to the pre-Amendment-3 surfaces (3.132).
+- `DraftQueue.edit` gains a `body_text` parameter for the web edit route
+  (CLI `--body-file` unchanged); web edits run the same body-URL evidence
+  check as `draft add` (3.136-3.137).
+
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

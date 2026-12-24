@@ -43,3 +43,19 @@ solver_timeout = 60
 
 # Dossier-run budget ceiling in seconds; empty = max(600, 40 x batch).
 run_budget_s = ""           # env: OUTBOUND_RUN_BUDGET
+
+# Local web UI (`serve`, Amendment 3 / spec 13.6): token-gated stdlib server
+# for browsing the vault from a phone on the same Wi-Fi. The access token
+# comes from OUTBOUND_WEB_TOKEN (env) or secret_file - never from this file.
+# web_host = "0.0.0.0"      # env: OUTBOUND_WEB_HOST (startup-only)
+# web_port = 8765           # env: OUTBOUND_WEB_PORT; unset/0 scans from 8765 (startup-only)
+# web_preset = "bare"       # bare | compact | large-text (reloadable per request)
+# web_landing = "today"     # today (TODAY groups) | all (flat index)
+# web_default_group = "all" # all | send | reply | wait | suppress
+# web_default_query = ""    # default index search text
+# web_sort = "id"           # id | company | updated
+# web_page_size = 50        # 1-200
+# web_columns = "full"      # full | compact
+# web_sections = "dossier,evidence,history"
+# web_footer = true         # footer naming preset + effective settings
+# web_strict = true         # reject unknown web_* keys by name (startup-only)
