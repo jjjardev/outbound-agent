@@ -209,10 +209,20 @@ def test_actions_approve_skip_edit_and_gates(webserver):
     status, _h, _b = _req(port, "POST", f"/draft/{did2}/approve", body="x",
                           headers={"Content-Type": "text/plain"})
     assert status == 400
-    status, headers, _b = _req(
-        port, "POST", f"/draft/{did2}/edit",
-        body="body=" + "x" * oa._WEB_MAX_BODY, headers=FORM)
-    assert status == 413 and headers.get("connection") == "close"
+    # The 413 decision is made from Content-Length before the body is read
+    # (3.137), so send headers + one byte: blasting the full oversized body
+    # races the server's Connection: close and can BrokenPipe the client.
+    http_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    http_conn.putrequest("POST", f"/draft/{did2}/edit")
+    http_conn.putheader("Content-Type", FORM["Content-Type"])
+    http_conn.putheader("Cookie", f"outbound_web={TOKEN}")
+    http_conn.putheader("Content-Length", str(oa._WEB_MAX_BODY + 1))
+    http_conn.endheaders(b"x")
+    resp = http_conn.getresponse()
+    resp.read()
+    assert resp.status == 413
+    assert resp.getheader("Connection") == "close"
+    http_conn.close()
     # suppressed prospect approve refused at the web layer
     conn.execute(
         "INSERT INTO suppressions (scope, value, reason, created_at) "

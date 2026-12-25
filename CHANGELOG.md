@@ -5,6 +5,13 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-25
+
+### Fixed
+- Oversized-body web test raced the server's early 413 + Connection: close
+  (BrokenPipeError under CI timing); the test now sends headers with a
+  one-byte body. Server behaviour unchanged since 0.6.1 (test only, D357).
+
 ## [0.6.1] - 2026-12-25
 
 ### Added

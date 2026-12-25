@@ -4,7 +4,7 @@
 |---|---|
 | Date | 2026-12-22 |
 | Status | FROZEN (revision 29); Amendment 4 frozen 2026-12-25 |
-| Decisions | 356 (D1 to D356), 0 OPEN |
+| Decisions | 357 (D1 to D357), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -845,7 +845,7 @@ Status: FROZEN at revision 29; the pre-freeze abstract was confirmed (D355) and 
 ### 14.1 Normative behavior
 
 - 3.153. The skill root MUST ship an executable `serve.sh` that resolves its own directory, then runs `exec python3 <script-dir>/outbound_agent.py serve "$@"` under `set -euo pipefail`, without changing the caller's working directory, so `outbound.toml` and vault resolution follow the caller's directory under the normal `--config` rules. Arguments after `serve.sh` MUST pass through verbatim to the `serve` subcommand. After a successful `exec`, the process exit status MUST be the engine's: 0 on a clean Ctrl-C shutdown (3.148), 2 on a startup, config, or bind failure. Launcher failures before `exec` are outside that column: a failed directory resolution under `set -e` exits 1, and a missing `python3` fails the `exec` with 127. Global engine flags before the action (`--json`, `--config`, `--timezone`) are not accepted through the wrapper; they remain direct-engine usage. Invocation through a symlink is unsupported: resolution uses the unresolved `dirname "$0"`. (D346) (D350) (D352)
-- 3.154. This amendment first shipped on main without a version bump (D347); the Oracle-directed patch release superseding that stance bumps the engine `VERSION` to 0.6.1 (D356), and CHANGELOG.md MUST carry a 0.6.1 entry recording the launcher, the night preset, and the LAN banner fix. (D347) (D349) (D356)
+- 3.154. This amendment first shipped on main without a version bump (D347); the Oracle-directed patch releases superseding that stance bump the engine `VERSION` (D356, D357), and CHANGELOG.md MUST carry an entry per patch release recording the launcher, the night preset, and the LAN banner fix. (D347) (D349) (D356) (D357)
 - 3.155. Downstream one-command wrappers MAY delegate to the skill-root `serve.sh` (for example a project-root script that first cds to the project root); that pre-delegation `cd` is the intended exception to 3.153's caller-directory rule, and from delegation onward the wrapper MUST NOT change the pass-through or exit-status semantics of 3.153. The canonical launcher is the skill-root script. (D348) (D349) (D351)
 
 ### 14.2 Acceptance criteria (appended)

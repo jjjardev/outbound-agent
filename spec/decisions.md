@@ -5,7 +5,7 @@ Started: 2026-12-22
 Skill version: 0.9.0
 Completeness history: R1 94% → R2 100% → review revision 100% → A1 round 1 100% → A1 cold review r1 100% → A1 cold review r2 100% → A1 cold review r3 100% → A1 cold review r4 100% → A1 cold review r5 100% → A1 cold review r6 100% → A2 round 1 100% → A2 round 1 review 100% → A2 round 2 review 100% → A2 round 3 review 100% → A2 round 4 review 100% → A2 round 5 review 100% → A2 round 6 review 100% → A2 round 7 review 100% → A3 round 1 74% → A3 round 2 100% → A3 cold review r1 100% → A3 cold review r2 100% → A3 cold review r3 100% → A3 cold review r4 100% → A3 freeze rev28 100% → A4 round 1 100% → A4 cold review r1 100% → A4 cold review r2 100% → A4 freeze rev29 100%
 Status: FROZEN
-Decisions: 356 total, 0 OPEN
+Decisions: 357 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -394,3 +394,5 @@ Decisions: 356 total, 0 OPEN
 - D355 [DECIDED] Pre-freeze abstract shown to the Oracle (launcher increment plus rev-28 baseline pin, non-normative) and confirmed; Amendment 4 freezes at revision 29 after cold review rounds 1-4 reached zero findings (spec/review-findings-a4.md). — source: pre-freeze abstract, round 2
 
 - D356 [DECIDED] Supersedes D347's no-bump stance at the Oracle's release instruction: the post-0.6.0 mainline (LAN banner fix, night preset D344, serve.sh launcher Amendment 4) releases as 0.6.1; the two historical exact-form 0.6.0 mentions (3.132, D315) gain the word "version" (the 3.83/D343 checker form, no semantic change) so the version-consistency gate stays green. — source: seed, round 7
+
+- D357 [DECIDED] Patch release superseding the 0.6.1 tag whose CI went red: the oversized-body web test raced the server's spec'd early 413 + Connection: close (BrokenPipeError on the client write, timing-dependent); the test now sends headers with a one-byte body, since the 413 decision is header-based (3.137). Server behaviour is unchanged; VERSION bumps to 0.6.2. — source: CI failure on v0.6.1, round 7
