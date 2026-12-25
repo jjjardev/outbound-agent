@@ -254,7 +254,10 @@ dossier, evidence links and history, and POST approve/skip/edit forms. There
 is no send button by design - approval in the UI is the same human gate as
 the CLI (D41), and dispatch remains the throttled `send` action.
 
-- **Startup**: `serve [--host H] [--port N]`; unset/0 port scans upward from
+- **Startup**: `./serve.sh [--host H] [--port N]` (the one-command launcher
+  shipped at the skill root; it execs the engine's `serve` from the caller's
+  directory, so `./outbound.toml` resolution is unchanged) or
+  `serve [--host H] [--port N]` directly; unset/0 port scans upward from
   8765, an explicit occupied port exits 2. With `--json` it prints one
   `{host, port, urls}` envelope first. Ctrl-C stops it cleanly (exit 0).
 - **Auth**: token from `OUTBOUND_WEB_TOKEN` (env or the 0600 secret file) or

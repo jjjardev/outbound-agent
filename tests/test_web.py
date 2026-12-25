@@ -384,3 +384,41 @@ def test_night_preset(webserver):
     assert status == 200
     assert 'data-preset="night"' in body and "background:#121212" in body
     assert oa._web_validate({"web_preset": "night"}, True)["web_preset"] == "night"
+
+
+def test_serve_sh_launcher(tmp_path):
+    """AC-160..163: the skill-root one-command launcher (Amendment 4)."""
+    script = Path(oa.__file__).resolve().parent / "serve.sh"
+    assert script.is_file() and os.access(script, os.X_OK)
+    assert subprocess.run(["bash", "-n", str(script)], check=False,
+                          capture_output=True, timeout=30).returncode == 0
+    bad = subprocess.run([str(script), "--bogus-flag"], check=False, cwd=str(tmp_path),
+                         capture_output=True, text=True, timeout=60)
+    assert bad.returncode == 2 and "--bogus-flag" in bad.stderr
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    free_port = probe.getsockname()[1]
+    probe.close()
+    (tmp_path / "outbound.toml").write_text(
+        f'vault_dir = "outbound_data"\nartifacts_dir = "artifacts"\n'
+        f'web_port = {free_port}\nweb_host = "127.0.0.1"\n', encoding="utf-8")
+    root_cfg = Path(oa.__file__).resolve().parent / "outbound.toml"
+    cfg_bytes_before = root_cfg.read_bytes()
+    proc = subprocess.Popen(
+        [str(script)],
+        cwd=str(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True)
+    try:
+        banner = ""
+        for _ in range(5):
+            banner = proc.stderr.readline()
+            if "token=" in banner:
+                break
+        assert "token=" in banner
+        status, _h, _b = _req(free_port, "GET", "/", cookie=False)
+        assert status == 401
+    finally:
+        proc.send_signal(signal.SIGINT)
+        rc = proc.wait(timeout=15)
+    assert rc == 0
+    assert root_cfg.read_bytes() == cfg_bytes_before  # AC-166: caller config won

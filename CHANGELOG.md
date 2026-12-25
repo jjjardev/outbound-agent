@@ -5,6 +5,11 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+### Added
+- `serve.sh` at the skill root: the one-command launcher for the web UI
+  (`./serve.sh [--host H] [--port N]` execs the engine's `serve` from the
+  caller's directory), specified as Amendment 4 (D345-D354).
+
 ## [0.6.0] - 2026-12-24
 
 ### Added

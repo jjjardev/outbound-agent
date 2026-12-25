@@ -3,8 +3,8 @@
 | Artifact | Portable CLI-native agent skill for developer outbound: prospect discovery, research, pitch drafting, harness approval, throttled send, reply triage, calendar coordination |
 |---|---|
 | Date | 2026-12-22 |
-| Status | FROZEN (revision 28); Amendment 3 frozen 2026-12-24 |
-| Decisions | 344 (D1 to D344), 0 OPEN |
+| Status | FROZEN (revision 29); Amendment 4 frozen 2026-12-25 |
+| Decisions | 355 (D1 to D355), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -837,3 +837,33 @@ The token is not a TOML key: it comes from `OUTBOUND_WEB_TOKEN` in the environme
 | `serve` | `serve [--host H] [--port N]` | `--json` prints one startup envelope then serves; `--config` selects the vault/config as for every action | 0/2 |
 
 Per-action `data` shapes: `serve` under `--json` is `{host, port, urls}` printed once before serving; without `--json` the same facts are the stderr banner. The HTTP surface is defined by §13.1 routes. (D289) (D311)
+
+## 14. Amendment 4 (2026-12-25): one-command serve.sh launcher (revision 29)
+
+Status: FROZEN at revision 29; the pre-freeze abstract was confirmed (D355) and cold review rounds 1-4 ended at zero findings (spec/review-findings-a4.md). This is an amendment to the existing spec (D345), decisions continue after D344. Traceability follows D146/D166: §14.1 rules are §3 lines, §14.2 ACs as §7 lines, §14.3 as §9, and §14.4 as a §5.2-style CLI appendix. The increment scope is exactly one new shipped artefact (the launcher script), plus the CHANGELOG entry required by 3.154; the serve behaviour it starts is Amendment 3's (3.132-3.152) unchanged. (D345) (D346) (D353) (D354)
+
+### 14.1 Normative behavior
+
+- 3.153. The skill root MUST ship an executable `serve.sh` that resolves its own directory, then runs `exec python3 <script-dir>/outbound_agent.py serve "$@"` under `set -euo pipefail`, without changing the caller's working directory, so `outbound.toml` and vault resolution follow the caller's directory under the normal `--config` rules. Arguments after `serve.sh` MUST pass through verbatim to the `serve` subcommand. After a successful `exec`, the process exit status MUST be the engine's: 0 on a clean Ctrl-C shutdown (3.148), 2 on a startup, config, or bind failure. Launcher failures before `exec` are outside that column: a failed directory resolution under `set -e` exits 1, and a missing `python3` fails the `exec` with 127. Global engine flags before the action (`--json`, `--config`, `--timezone`) are not accepted through the wrapper; they remain direct-engine usage. Invocation through a symlink is unsupported: resolution uses the unresolved `dirname "$0"`. (D346) (D350) (D352)
+- 3.154. This amendment ships on main without a version bump: the engine `VERSION` stays unchanged and Amendment 3's release mentions stand as historical, while CHANGELOG.md's Unreleased section MUST record the launcher. (D347) (D349)
+- 3.155. Downstream one-command wrappers MAY delegate to the skill-root `serve.sh` (for example a project-root script that first cds to the project root); that pre-delegation `cd` is the intended exception to 3.153's caller-directory rule, and from delegation onward the wrapper MUST NOT change the pass-through or exit-status semantics of 3.153. The canonical launcher is the skill-root script. (D348) (D349) (D351)
+
+### 14.2 Acceptance criteria (appended)
+
+- AC-160. `serve.sh` exists at the skill root, is executable, and passes `bash -n`. (D346)
+- AC-161. `./serve.sh --host 127.0.0.1 --port <verified-free>` prints the startup banner on stderr, answers a plain 401 to an unauthenticated `GET /` on that port, and is torn down by SIGINT in the test's finally block. (D346) (D352)
+- AC-162. `./serve.sh --bogus-flag` exits 2 with the engine's usage error naming `--bogus-flag` verbatim on stderr. (D346) (D352)
+- AC-163. SIGINT sent to the launcher PID only (not its process group) exits 0, proving `exec` identity rather than fork-and-wait. (D346) (D352)
+- AC-164. The engine `VERSION` is unchanged (0.6.0) by this amendment and CHANGELOG.md's Unreleased section records the launcher. (manual) (D347) (D349) (D354)
+- AC-165. A downstream wrapper that cds to a project root and delegates to the skill's `serve.sh` serves that project's vault: a marker prospect seeded only in the project vault appears on the delegated index. (manual) (D348) (D349) (D354)
+- AC-166. Invoked by absolute path from a foreign temporary directory seeded with a marker `outbound.toml` (a distinctive `web_port`), `serve.sh` serves on the marker port (the caller's config took effect), the skill-root `outbound.toml` is byte-unchanged, and SIGINT still exits 0. (D346) (D350) (D354)
+
+### 14.3 Design conventions (appended)
+
+- DC-14. One launcher, many directories: the script finds the engine beside itself via the unresolved `dirname "$0"` (symlink invocation unsupported, 3.153) and never assumes the caller's directory is the skill root. (D346) (D348) (D352)
+
+### 14.4 CLI appendix for this amendment
+
+| Action | Syntax | Key flags | Exit |
+|---|---|---|---|
+| `serve.sh` (launcher) | `./serve.sh [--host H] [--port N]` | Arguments pass verbatim to `serve` (3.153); the startup banner shape is 3.133's, while the `--json` envelope is direct-engine only and unreachable through the wrapper (3.153) | 0/2 after exec; 1/127 launcher failures (D352) |
