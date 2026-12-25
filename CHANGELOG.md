@@ -5,10 +5,17 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-25
+
 ### Added
 - `serve.sh` at the skill root: the one-command launcher for the web UI
   (`./serve.sh [--host H] [--port N]` execs the engine's `serve` from the
-  caller's directory), specified as Amendment 4 (D345-D354).
+  caller's directory), specified as Amendment 4 (D345-D356).
+- Web UI `night` preset (dark theme) via `web_preset` / `?preset=night` (D344).
+
+### Fixed
+- Web UI startup banner lists the LAN URL a phone should open (outbound
+  UDP source IP) even when hostname resolution yields only loopback.
 
 ## [0.6.0] - 2026-12-24
 

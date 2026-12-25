@@ -33,7 +33,7 @@ import urllib.parse
 from pathlib import Path
 from typing import ClassVar
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 SCHEMA_VERSION = 3
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",

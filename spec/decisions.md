@@ -5,7 +5,7 @@ Started: 2026-12-22
 Skill version: 0.9.0
 Completeness history: R1 94% → R2 100% → review revision 100% → A1 round 1 100% → A1 cold review r1 100% → A1 cold review r2 100% → A1 cold review r3 100% → A1 cold review r4 100% → A1 cold review r5 100% → A1 cold review r6 100% → A2 round 1 100% → A2 round 1 review 100% → A2 round 2 review 100% → A2 round 3 review 100% → A2 round 4 review 100% → A2 round 5 review 100% → A2 round 6 review 100% → A2 round 7 review 100% → A3 round 1 74% → A3 round 2 100% → A3 cold review r1 100% → A3 cold review r2 100% → A3 cold review r3 100% → A3 cold review r4 100% → A3 freeze rev28 100% → A4 round 1 100% → A4 cold review r1 100% → A4 cold review r2 100% → A4 freeze rev29 100%
 Status: FROZEN
-Decisions: 355 total, 0 OPEN
+Decisions: 356 total, 0 OPEN
 
 - D1 [DECIDED] Lane is greenfield: a new project with no existing artifact, so the full Stage 0/1 runs and the spec trio is frozen before any build. — source: setup, round 0
 - D2 [INHERITED] Architecture follows HoardCore: a single-file Python engine plus CLI, TOML config, a SQLite vault, an AGENTS.md -> skill.md agent contract, provenance-tagged artifacts, and tests/ plus tools/. — source: HoardCore README, AGENTS.md, hoardcore.toml, round 0
@@ -341,7 +341,7 @@ Decisions: 355 total, 0 OPEN
 - D313 [DELEGATED] No custom CSS/HTML injection through config; configuration is data and all rendered content stays escaped (D42). Chosen at Q13 round 2. — source: Q13, round 2
 - D314 [DECIDED] Oracle sequence for Amendment 3: draft the amendment, cold-review loop until zero blockers/majors, freeze, build straight to release, then update the installed skill copies on this machine. This is the pre-freeze abstract confirmation and the Stage 2 brief for the increment. — source: seed, round 3
 
-- D315 [DECIDED] The Amendment 3 release is outbound-agent 0.6.0 with a CHANGELOG.md 0.6.0 entry, following the 0.5.0 precedent (D206). — source: A3 cold review A3-21, revision 28 draft
+- D315 [DECIDED] The Amendment 3 release is outbound-agent version 0.6.0 with a CHANGELOG.md 0.6.0 entry, following the 0.5.0 precedent (D206). — source: A3 cold review A3-21, revision 28 draft
 - D316 [DECIDED] Performance target PT-6: the web index renders a 500-prospect vault under 5 s on the reference host. — source: A3 cold review A3-21, revision 28 draft
 - D317 [DECIDED] 3.132 scopes AC-74 to the base set and AC-129 to Amendment 2; AC-139 asserts the cumulative D28+outbox+serve set. Rationale: frozen ACs must not be left literally false (the 3.121 precedent). — source: A3 cold review A3-01, revision 28 draft
 - D318 [DECIDED] Port provenance: scanning upward from 8765 happens only when no explicit port is set or the resolved port is 0; an explicit occupied port exits 2 without scanning. Rationale: one determinate rule for the common occupied-8765 case. — source: A3 cold review A3-03, revision 28 draft
@@ -392,3 +392,5 @@ Decisions: 355 total, 0 OPEN
 - D354 [DECIDED] Round-2 closure: the decisions header is aligned to its annotation and the 354 total (the earlier replace targeted a stale string and silently no-opped); D349 is cited at 3.155 not 3.153, D352 at AC-161/AC-162/AC-163 and section 14.4, D353/D354 at the section-14 scope line; AC-166's observable is a seeded marker config taking effect with the skill-root config byte-unchanged, AC-165 names its marker-prospect observable, and AC-164 names the unchanged VERSION literal. — source: A4 cold review R-05/R-12/F-01..F-06, revision 29 draft
 
 - D355 [DECIDED] Pre-freeze abstract shown to the Oracle (launcher increment plus rev-28 baseline pin, non-normative) and confirmed; Amendment 4 freezes at revision 29 after cold review rounds 1-4 reached zero findings (spec/review-findings-a4.md). — source: pre-freeze abstract, round 2
+
+- D356 [DECIDED] Supersedes D347's no-bump stance at the Oracle's release instruction: the post-0.6.0 mainline (LAN banner fix, night preset D344, serve.sh launcher Amendment 4) releases as 0.6.1; the two historical exact-form 0.6.0 mentions (3.132, D315) gain the word "version" (the 3.83/D343 checker form, no semantic change) so the version-consistency gate stays green. — source: seed, round 7
