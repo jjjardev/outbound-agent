@@ -5,6 +5,8 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-27
+
 ### Added
 - Contract conformance pass: `selftest --json` emits the `{checks}` envelope;
   global flags (`--json`, `--config`, `--timezone`) are accepted before or

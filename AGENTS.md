@@ -3,9 +3,9 @@
 Lane: `brownfield-extension` (`<SKILL_DIR>/references/lanes.md`). Risk tier:
 `Full` - recorded promotion reason: local web auth token, SMTP/IMAP
 credentials, SSRF guard, untrusted fetched/reply content, and vault schema
-migrations. Contract: `spec/spec.md` (FROZEN, revision 29, 357 decisions,
+migrations. Contract: `spec/spec.md` (FROZEN, revision 29, 358 decisions,
 Amendments 1-4 included; SHA-256
-`430e50a3148d383faed829d893949a3b4827aba7d5f24cf7b3f8862da98a9701`). Read it
+`df988c54c592f3914e2361a8fb315f2414906029560b6d3ee542bf70292a2bc6`). Read it
 before any implementation work; if reality contradicts it, stop and ask -
 amendments are deliberate and attributed.
 
@@ -63,7 +63,7 @@ amendments are deliberate and attributed.
 - Freeze the contract before Stage 2 and before release. Never build from a
   DRAFT spec or with OPEN questions outstanding unless the Oracle recorded a
   waiver.
-- Release format follows the prior tag (`v0.6.2`): bump `VERSION`,
+- Release format follows the prior tag (`v0.6.3`): bump `VERSION`,
   `SKILL.md` metadata, and the `CHANGELOG.md` heading together; `tools/check_version.py`
   enforces the pair. Changes since the last tag stay under `[Unreleased]`
   until the human authorizes a release.

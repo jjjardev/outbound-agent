@@ -115,7 +115,7 @@ last-good config with a warning banner:
 
 ## Status and open loops
 
-Current release: `outbound-agent 0.6.2`, contract revision 29 (357 decisions,
+Current release: `outbound-agent 0.6.3`, contract revision 29 (358 decisions,
 Amendments 1-4). The test suite runs against stdlib fake SMTP/IMAP servers;
 there has been no real SMTP/IMAP provider run and no live prospect-site
 acceptance yet. The installed skill copies on a machine are refreshed at
