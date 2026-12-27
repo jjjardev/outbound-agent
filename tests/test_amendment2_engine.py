@@ -100,7 +100,8 @@ def _git_init(path):
 
 def test_migration_3_adds_threads_and_the_replies_link(vault):
     conn = vault.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == oa.SCHEMA_VERSION
+    assert oa.SCHEMA_VERSION >= 3
     columns = {r[1] for r in conn.execute("PRAGMA table_info(replies)")}
     assert "thread_message_id" in columns
     indexes = {r[1] for r in conn.execute("PRAGMA index_list(replies)")}
@@ -1065,7 +1066,8 @@ def test_migration_from_v2_keeps_data_and_adds_the_thread_schema(tmp_path):
     conn.close()
 
     vault = oa.Vault(str(db))
-    assert vault.migrate() == 3
+    assert vault.migrate() == oa.SCHEMA_VERSION
+    assert oa.SCHEMA_VERSION >= 3
     conn = vault.connect()
     assert conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0] == 1
     assert conn.execute("SELECT thread_message_id FROM replies").fetchone()[0] is None
@@ -1084,7 +1086,7 @@ def test_check_and_stats_cover_the_thread_schema(tmp_path, capsys):
 
     assert _main(tmp_path, "--json", "check") == 0
     data = json.loads(capsys.readouterr().out)["data"]
-    assert data["schema"] == 3
+    assert data["schema"] == oa.SCHEMA_VERSION
     assert _main(tmp_path, "--json", "stats") == 0
     counts = json.loads(capsys.readouterr().out)["data"]["counts"]
     assert counts["threads"] == 1 and counts["thread_messages"] == 1

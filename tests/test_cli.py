@@ -52,7 +52,7 @@ SPEC_FORMS = [
     ["profile", "set", "--kind", "icp", "--file", "icp.json"],
     ["profile", "list"],
     ["discover", "--query", "q", "--tool", "adapter", "--results", "mcp.json",
-     "--limit", "3"],
+     "--limit", "3", "--tag", "local business"],
     ["research", "1", "--url", "https://example.com", "--limit", "2"],
     ["research", "--all"],
     ["draft", "add", "--prospect", "1", "--subject", "S", "--body-file", "body.md"],

@@ -5,6 +5,26 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+### Added
+- Amendment 5 manual marks on the web index: every row has `Sent` and
+  `Skipped` toggle controls backed by `POST /p/<id>/mark` and a new
+  `prospect_marks` table (schema migration 4). Clicking the active mark
+  clears it; the other switches directly. Marked rows get a whole-row
+  strikethrough, the active control carries `aria-pressed="true"`, marks are
+  visual-only and persist across group changes, and each change appends one
+  `web` audit event (`mark` or `unmark`). Export gains per-prospect `mark`;
+  purge deletes mark rows with counts/tombstones.
+- Amendment 5 prospect tags: `discover` tags results from `--tag TAG` or the
+  normalized `--query`, adds the run tag to deduped prospects, and supports
+  multiple tags per prospect (`prospect_tags`, schema migration 4). Migration
+  4 backfills existing discovery-source rows from `source_query` while
+  `replies-paste` rows stay untagged. `discover --json` reports `tag` and
+  per-prospect `tags`; the web index gains a Tags column, tag filter
+  (`?tag=`, `web_default_tag`), `sort=tag`, and a detail `Tags:` line;
+  export includes sorted `tags`; purge removes tag rows.
+- Docs/guards: README, skill.md, HANDOFF, outbound.toml, and §13.6 document
+  marks/tags, the new `web_default_tag` key, and the `tag` sort value.
+
 ## [0.6.3] - 2026-12-27
 
 ### Added

@@ -3,9 +3,9 @@
 Lane: `brownfield-extension` (`<SKILL_DIR>/references/lanes.md`). Risk tier:
 `Full` - recorded promotion reason: local web auth token, SMTP/IMAP
 credentials, SSRF guard, untrusted fetched/reply content, and vault schema
-migrations. Contract: `spec/spec.md` (FROZEN, revision 29, 358 decisions,
-Amendments 1-4 included; SHA-256
-`df988c54c592f3914e2361a8fb315f2414906029560b6d3ee542bf70292a2bc6`). Read it
+migrations. Contract: `spec/spec.md` (FROZEN, revision 30, 381 decisions,
+Amendments 1-5 included; SHA-256
+`f0f20ad359c2f39a01ebf83edb5ed858b7af6f35d8a408642c5c07d1de4c884f`). Read it
 before any implementation work; if reality contradicts it, stop and ask -
 amendments are deliberate and attributed.
 

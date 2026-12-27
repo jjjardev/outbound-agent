@@ -16,7 +16,7 @@ config timezone for display, artifacts, and ICS). (D52, D66, D94)
 | Build the developer profile | `profile build --url U --repo P --resume F` |
 | Store the ICP (yours to judge) | `profile set --kind icp --file icp.json` |
 | See the current profile | `profile list` |
-| Find prospects | `discover --query Q --target-type organization\|person --limit N --tool CMD` (or `--results mcp.json`; `--limit` defaults to 10) |
+| Find prospects | `discover --query Q --target-type organization\|person --limit N --tool CMD [--tag TAG]` (or `--results mcp.json`; `--limit` defaults to 10; `--tag` overrides the query-derived tag) |
 | Research a prospect | `research <id> --url U` (or `--all`) |
 | Prepare a pitch context pack | `draft prepare --prospect <id>` |
 | Queue a pitch you wrote | `draft add --prospect <id> --subject S --body-file F` |
@@ -140,6 +140,19 @@ D153, D168)
   "recorded_defaults": {"Q1": "C"}
 }
 ```
+
+## Discovery tags (Amendment 5)
+
+`discover` tags every added prospect and every deduped matched prospect with
+the run tag: `--tag TAG` when given, otherwise the normalized `--query`
+(trim, lowercase, collapse whitespace). A `--tag` that normalizes empty or to
+the reserved `all`, or a query that normalizes to `all`, exits 2 with no
+writes. A prospect can hold multiple tags and discovery never removes one.
+Migration 4 backfills existing discovery-source prospects from
+`source_query`; `replies-paste` rows stay untagged during backfill but can
+gain tags on later discovery. `discover --json` data carries `tag` and each
+prospect object carries sorted `tags`; export records include sorted `tags`.
+No manual tag add/remove route or CLI flag exists. (3.166-3.170, 3.174)
 
 ## Dossier runs (agent-owned)
 
@@ -270,18 +283,33 @@ the CLI (D41), and dispatch remains the throttled `send` action.
   - Reloadable per request (no restart): `web_preset` (`bare` default,
     `compact`, `large-text`, `night`), `web_landing` (`today` default, `all`),
     `web_default_group` (`all` default, `send`, `reply`, `wait`, `suppress`),
-    `web_default_query` (empty default), `web_sort` (`id` default, `company`,
-    `updated`), `web_page_size` (50 default, 1-200), `web_columns` (`full`
-    default, `compact`), `web_sections` (`dossier,evidence,history` default;
-    `audit` accepted as an alias for `history`), `web_footer` (`true` default).
+    `web_default_query` (empty default), `web_default_tag` (`all` default;
+    env `OUTBOUND_WEB_DEFAULT_TAG`), `web_sort` (`id` default, `company`,
+    `updated`, `tag`), `web_page_size` (50 default, 1-200), `web_columns`
+    (`full` default, `compact`), `web_sections` (`dossier,evidence,history`
+    default; `audit` accepted as an alias for `history`), `web_footer`
+    (`true` default).
   - Startup-only (tell the operator a restart is needed): `web_host`
     (`0.0.0.0` default), `web_port` (unset scans from 8765; `0` also scans),
     `web_strict` (`true` default; unknown `web_*` keys rejected by name).
   - One-off views ride query overrides
-    (`?preset=&group=&q=&sort=&page_size=&columns=`), validated like the
-    config keys. A request that maps to no key: report it, never invent a
-    side channel (AC-158). Host, port, token, and `web_strict` are never
-    settable from the UI or a query string.
+    (`?preset=&group=&q=&tag=&sort=&page_size=&columns=`), validated like the
+    config keys (an unknown tag renders zero rows). A request that maps to no
+    key: report it, never invent a side channel (AC-158). Host, port, token,
+    and `web_strict` are never settable from the UI or a query string.
+- **Marks and tags (Amendment 5)**: every index row shows a Mark column with
+  `Sent` / `Skipped` toggle buttons (`POST /p/<id>/mark`, `mark=sent|skipped`).
+  Clicking the active mark clears it; clicking the other switches directly;
+  success redirects to `/`. A marked row gets `class="marked"` and a
+  `text-decoration: line-through` rule on every cell; the active button carries
+  `aria-pressed="true"`. Marks are visual-only (`prospects.status`,
+  `updated_at`, drafts, sends, sequences, and groups unchanged), stored in
+  `prospect_marks`, audited with actor `web` (`mark` / `unmark`), exported per
+  prospect as `mark`, and removed by purge. The index Tags column shows sorted
+  tags or `(none)`; the detail page shows `Tags: ...`; filter with `?tag=` or
+  `web_default_tag`, sort with `sort=tag` (first tag ascending, ties by id,
+  untagged last), and dropdown options list `all` plus sorted distinct tags.
+  No manual tag editing exists. (3.156-3.175)
 - **Safety**: the UI writes only through `DraftQueue` + audit (`web` actor);
   web edits run the draft-add evidence check and web approve refuses
   suppressed prospects. Fetched/thread content renders escaped (D42).
@@ -502,7 +530,7 @@ The shipped template is normative; grouped by concern:
 - Discovery: `discovery_tool`, `discovery_timeout_s`
 - Network: `tls_verify`, `mx_check`, `max_source_bytes`
 - Solver: `solver_enabled` false, `solver_url` (`http://localhost:8191/v1`), `solver_urls`, `solver_timeout` 60 - FlareSolverr is tried on a challenge page, and its final URL is re-validated (D124)
-- Web UI: `web_host` (`0.0.0.0`), `web_port` (unset scans from 8765), `web_preset` (`bare`; `bare`|`compact`|`large-text`|`night`), `web_landing` (`today`), `web_default_group` (`all`), `web_default_query` (empty), `web_sort` (`id`), `web_page_size` (50), `web_columns` (`full`), `web_sections` (`dossier,evidence,history`), `web_footer` (true), `web_strict` (true) - every key has an `OUTBOUND_WEB_*` env mirror; `web_host`, `web_port`, and `web_strict` are startup-only, the rest reload per request. The token comes from `OUTBOUND_WEB_TOKEN` (env or `secret_file`), never TOML (3.135, 3.143, 3.151)
+- Web UI: `web_host` (`0.0.0.0`), `web_port` (unset scans from 8765), `web_preset` (`bare`; `bare`|`compact`|`large-text`|`night`), `web_landing` (`today`), `web_default_group` (`all`), `web_default_query` (empty), `web_default_tag` (`all`), `web_sort` (`id`; `id`|`company`|`updated`|`tag`), `web_page_size` (50), `web_columns` (`full`), `web_sections` (`dossier,evidence,history`), `web_footer` (true), `web_strict` (true) - every key has an `OUTBOUND_WEB_*` env mirror; `web_host`, `web_port`, and `web_strict` are startup-only, the rest reload per request. The token comes from `OUTBOUND_WEB_TOKEN` (env or `secret_file`), never TOML (3.135, 3.143, 3.151)
 Precedence: CLI flag > environment (`OUTBOUND_*`) > TOML > default. (D52)
 
 ## Workflow

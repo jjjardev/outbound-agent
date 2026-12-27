@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import ClassVar
 
 VERSION = "0.6.3"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 DEFAULT_CONFIG = "outbound.toml"
 INTENTS = ("interested", "meeting-request", "question", "objection",
            "not-now", "not-interested", "unsubscribe", "bounce", "other")
@@ -144,6 +144,19 @@ MIGRATIONS = {
     ALTER TABLE replies ADD COLUMN thread_message_id INTEGER REFERENCES thread_messages (id);
     CREATE UNIQUE INDEX replies_thread_message ON replies (thread_message_id);
     """,
+    # Amendment 5 (D360/D366): manual index marks and prospect tags.
+    4: """
+    CREATE TABLE prospect_marks (
+        prospect_id INTEGER PRIMARY KEY REFERENCES prospects (id),
+        mark TEXT NOT NULL CHECK (mark IN ('sent', 'skipped')),
+        marked_at TEXT NOT NULL);
+    CREATE TABLE prospect_tags (
+        prospect_id INTEGER NOT NULL REFERENCES prospects (id),
+        tag TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (prospect_id, tag));
+    CREATE INDEX prospect_tags_tag ON prospect_tags (tag);
+    """,
 }
 
 
@@ -164,6 +177,19 @@ class OutboundError(Exception):
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+
+
+def _now_z() -> str:
+    """UTC RFC 3339 timestamp for Amendment 5 mark/tag columns (D378)."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+RESERVED_TAG = "all"
+
+
+def _normalize_tag(value) -> str:
+    """3.166/D366: trim, lowercase, collapse internal whitespace."""
+    return " ".join(str(value or "").strip().lower().split())
 
 
 # --- URL guard (D45): resolve once, validate every address, pin the result --
@@ -777,6 +803,7 @@ class Config:
         "web_preset": "OUTBOUND_WEB_PRESET", "web_landing": "OUTBOUND_WEB_LANDING",
         "web_default_group": "OUTBOUND_WEB_DEFAULT_GROUP",
         "web_default_query": "OUTBOUND_WEB_DEFAULT_QUERY",
+        "web_default_tag": "OUTBOUND_WEB_DEFAULT_TAG",
         "web_sort": "OUTBOUND_WEB_SORT", "web_page_size": "OUTBOUND_WEB_PAGE_SIZE",
         "web_columns": "OUTBOUND_WEB_COLUMNS",
         "web_sections": "OUTBOUND_WEB_SECTIONS",
@@ -863,6 +890,20 @@ class Vault:
                 if version > current:
                     conn.executescript(MIGRATIONS[version])
                     conn.execute(f"PRAGMA user_version={version}")
+            if current < 4:
+                # 3.169/D368/D378: backfill discovery-source tracker tags.
+                stamp = _now_z()
+                for row in conn.execute(
+                        "SELECT id, source_query FROM prospects "
+                        "WHERE source_query IS NOT NULL "
+                        "AND TRIM(source_query) != '' "
+                        "AND (source_tool IS NULL OR source_tool != 'replies-paste')"):
+                    tag = _normalize_tag(row["source_query"])
+                    if tag and tag != RESERVED_TAG:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO prospect_tags "
+                            "(prospect_id, tag, created_at) VALUES (?, ?, ?)",
+                            (row["id"], tag, stamp))
             conn.commit()
             return conn.execute("PRAGMA user_version").fetchone()[0]
         except sqlite3.Error as exc:
@@ -916,6 +957,15 @@ class Vault:
         records = []
         for p in conn.execute("SELECT * FROM prospects ORDER BY id"):
             pid = p["id"]
+            mark_row = conn.execute(
+                "SELECT mark, marked_at FROM prospect_marks WHERE prospect_id = ?",
+                (pid,)).fetchone()
+            mark = ({"state": mark_row["mark"],
+                     "marked_at": mark_row["marked_at"]}
+                    if mark_row is not None else None)
+            tags = [r["tag"] for r in conn.execute(
+                "SELECT tag FROM prospect_tags WHERE prospect_id = ? ORDER BY tag",
+                (pid,))]
             records.append({
                 "prospect": dict(p),
                 "profile_revisions": {k: current(k) for k in ("stack", "project", "icp")},
@@ -934,6 +984,8 @@ class Vault:
                 "threads": [self._thread_record(conn, r) for r in conn.execute(
                     "SELECT * FROM threads WHERE prospect_id = ? ORDER BY id",
                     (pid,))],
+                "mark": mark,
+                "tags": tags,
             })
         if out:
             tmp = str(out) + ".tmp"
@@ -950,8 +1002,8 @@ class Vault:
     def purge(self, include_suppressions: bool = False, apply: bool = False) -> dict:
         conn = self.connect()
         tables = ["meetings", "replies", "thread_messages", "threads", "sends",
-                  "sequences", "drafts", "research", "prospects", "sources",
-                  "profile"]
+                  "sequences", "drafts", "research", "prospect_marks",
+                  "prospect_tags", "prospects", "sources", "profile"]
         counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
                   for t in tables}
         counts["suppressions"] = conn.execute(
@@ -1169,16 +1221,32 @@ class DiscoveryAdapter:
         self.vault, self.config = vault, config
         self.last_added = 0
         self.last_deduped = 0
+        self.last_tag: str | None = None
 
     def discover(self, query: str, tool: str | None = None,
                  results: str | None = None, limit: int | None = None,
-                 target_type: str | None = None) -> list[dict]:
+                 target_type: str | None = None,
+                 tag: str | None = None) -> list[dict]:
         if target_type is not None:
             target_type = str(target_type).strip().lower()
             if target_type not in TARGET_TYPES:
                 raise OutboundError(
                     f"unknown target type {target_type!r}; "
                     f"use {' or '.join(TARGET_TYPES)}")
+        # 3.167/D367/D378: validate the run tag before touching the vault.
+        if tag is not None:
+            run_tag = _normalize_tag(tag)
+            if not run_tag or run_tag == RESERVED_TAG:
+                raise OutboundError(
+                    "--tag must normalize to a non-empty tag other than 'all'")
+        else:
+            run_tag = _normalize_tag(query)
+            if run_tag == RESERVED_TAG:
+                raise OutboundError(
+                    "--query normalizes to the reserved tag 'all'; pass --tag")
+            if not run_tag:
+                run_tag = None
+        self.last_tag = run_tag
         # 3.85/D127: the default batch is 10, overridable with --limit.
         limit = 10 if limit is None else limit
         if results:
@@ -1237,18 +1305,35 @@ class DiscoveryAdapter:
                     (company, person)).fetchone()
             if existing is not None:
                 deduped += 1
+                if run_tag:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO prospect_tags "
+                        "(prospect_id, tag, created_at) VALUES (?, ?, ?)",
+                        (existing["id"], run_tag, _now_z()))
                 continue
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO prospects (company, person, email, role, signals_json, "
                 "source_tool, source_query, target_type, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (company, person, email, item.get("role"),
                  json.dumps(item.get("signals") or []), tool or "mcp", query,
                  target_type, _now(), _now()))
+            if run_tag:
+                conn.execute(
+                    "INSERT OR IGNORE INTO prospect_tags "
+                    "(prospect_id, tag, created_at) VALUES (?, ?, ?)",
+                    (cur.lastrowid, run_tag, _now_z()))
             added += 1
         conn.commit()
         self.last_added, self.last_deduped = added, deduped
-        return [dict(r) for r in conn.execute("SELECT * FROM prospects ORDER BY id")]
+        out = []
+        for row in conn.execute("SELECT * FROM prospects ORDER BY id"):
+            record = dict(row)
+            record["tags"] = [r["tag"] for r in conn.execute(
+                "SELECT tag FROM prospect_tags WHERE prospect_id = ? ORDER BY tag",
+                (record["id"],))]
+            out.append(record)
+        return out
 
 
 class Researcher:
@@ -1557,6 +1642,49 @@ class DraftQueue:
             (new_subject, body, draft_id))
         conn.commit()
         return draft_id
+
+
+class ProspectMarks:
+    """Manual per-prospect index marks (3.156-3.163, D360/D376)."""
+
+    def __init__(self, vault: Vault):
+        self.vault = vault
+
+    def toggle(self, prospect_id: int, mark: str) -> dict:
+        """Set/switch/clear one prospect mark; DB only, caller audits (D380)."""
+        if mark not in ("sent", "skipped"):
+            raise OutboundError("mark must be sent or skipped")
+        conn = self.vault.connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT mark FROM prospect_marks WHERE prospect_id = ?",
+                (prospect_id,)).fetchone()
+            if existing is not None and existing["mark"] == mark:
+                conn.execute(
+                    "DELETE FROM prospect_marks WHERE prospect_id = ?",
+                    (prospect_id,))
+                action, state, previous = "unmark", None, existing["mark"]
+            else:
+                previous = existing["mark"] if existing is not None else None
+                stamp = _now_z()
+                if existing is None:
+                    conn.execute(
+                        "INSERT INTO prospect_marks (prospect_id, mark, marked_at) "
+                        "VALUES (?, ?, ?)", (prospect_id, mark, stamp))
+                else:
+                    conn.execute(
+                        "UPDATE prospect_marks SET mark = ?, marked_at = ? "
+                        "WHERE prospect_id = ?", (mark, stamp, prospect_id))
+                action, state = "mark", mark
+            conn.commit()
+        except sqlite3.Error as exc:
+            conn.rollback()
+            raise OutboundError(f"cannot update mark: {exc}") from exc
+        except Exception:
+            conn.rollback()
+            raise
+        return {"action": action, "state": state, "previous": previous}
 
 
 def _is_loopback(host: str) -> bool:
@@ -2817,14 +2945,16 @@ WEB_PRESETS = ("bare", "compact", "large-text", "night")
 _WEB_DEFAULTS = {
     "web_host": "0.0.0.0", "web_port": 8765, "web_preset": "bare",
     "web_landing": "today", "web_default_group": "all", "web_default_query": "",
-    "web_sort": "id", "web_page_size": 50, "web_columns": "full",
+    "web_default_tag": "all", "web_sort": "id", "web_page_size": 50,
+    "web_columns": "full",
     "web_sections": ["dossier", "evidence", "history"],
     "web_footer": True, "web_strict": True,
 }
 _WEB_STARTUP_ONLY = ("web_host", "web_port", "web_strict")
 _WEB_RELOADABLE = ("web_preset", "web_landing", "web_default_group",
-                   "web_default_query", "web_sort", "web_page_size",
-                   "web_columns", "web_sections", "web_footer")
+                   "web_default_query", "web_default_tag", "web_sort",
+                   "web_page_size", "web_columns", "web_sections",
+                   "web_footer")
 _WEB_GROUPS = ("send", "reply", "wait", "suppress")
 _WEB_CSS = {
     "bare": ("body{font-family:system-ui,sans-serif;margin:1em;max-width:70em}"
@@ -2918,8 +3048,14 @@ def _web_validate(values: dict, strict: bool) -> dict:
         raise OutboundError(
             f"web config web_default_query: expected a string, got {query!r}")
     out["web_default_query"] = query
+    tag_raw = raw("web_default_tag")
+    if not isinstance(tag_raw, str):
+        raise OutboundError(
+            f"web config web_default_tag: expected a string, got {tag_raw!r}")
+    tag_norm = _normalize_tag(tag_raw)
+    out["web_default_tag"] = "all" if tag_norm in ("", RESERVED_TAG) else tag_norm
     out["web_sort"] = _web_choice(
-        "web_sort", raw("web_sort"), ("id", "company", "updated"))
+        "web_sort", raw("web_sort"), ("id", "company", "updated", "tag"))
     out["web_page_size"] = _web_int("web_page_size", raw("web_page_size"), 1, 200)
     out["web_columns"] = _web_choice(
         "web_columns", raw("web_columns"), ("full", "compact"))
@@ -3150,11 +3286,14 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
             if web["web_footer"]:
                 footer = (f"<hr><footer>preset={esc(web['web_preset'])} "
                           f"landing={esc(web['web_landing'])} "
-                          f"group={esc(web['_group'])} sort={esc(web['_sort'])} "
+                          f"group={esc(web['_group'])} tag={esc(web.get('_tag', 'all'))} "
+                          f"sort={esc(web['_sort'])} "
                           f"page_size={web['web_page_size']}</footer>")
+            style = _WEB_CSS[web["web_preset"]] + \
+                "tr.marked td{text-decoration:line-through}"
             return ("<!doctype html><html><head><meta charset=\"utf-8\">"
                     f"<title>{esc(title)}</title>"
-                    f"<style>{_WEB_CSS[web['web_preset']]}</style></head>"
+                    f"<style>{style}</style></head>"
                     f"<body data-preset=\"{esc(web['web_preset'])}\">"
                     f"{banner}{content}{footer}</body></html>")
 
@@ -3177,14 +3316,29 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                 web["_group"] = self._query_override(
                     qs, "group", web["web_default_group"], ("all",) + _WEB_GROUPS)
                 web["_sort"] = self._query_override(
-                    qs, "sort", web["web_sort"], ("id", "company", "updated"))
+                    qs, "sort", web["web_sort"],
+                    ("id", "company", "updated", "tag"))
                 web["web_page_size"] = self._query_override(
                     qs, "page_size", web["web_page_size"], None, 1, 200)
                 web["web_columns"] = self._query_override(
                     qs, "columns", web["web_columns"], ("full", "compact"))
                 page = _web_int("page", qs["page"][0], 1, 1 << 30) if "page" in qs else 1
+                if "tag" in qs:
+                    tag_val = _normalize_tag(qs["tag"][0])
+                    web["_tag"] = (
+                        "all" if tag_val in ("", RESERVED_TAG) else tag_val)
+                else:
+                    web["_tag"] = web.get("web_default_tag", "all")
             q = qs["q"][0] if "q" in qs else web["web_default_query"]
             conn = vault.connect()
+            marks = {r["prospect_id"]: r["mark"] for r in conn.execute(
+                "SELECT prospect_id, mark FROM prospect_marks")}
+            tags_by_pid: dict[int, list[str]] = {}
+            for row in conn.execute(
+                    "SELECT prospect_id, tag FROM prospect_tags ORDER BY tag"):
+                tags_by_pid.setdefault(row["prospect_id"], []).append(row["tag"])
+            all_tags = sorted({row["tag"] for row in conn.execute(
+                "SELECT DISTINCT tag FROM prospect_tags")})
             rows = []
             for p in conn.execute("SELECT * FROM prospects").fetchall():
                 if q and q.lower() not in (
@@ -3193,14 +3347,20 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                     continue
                 group, _label = outbox._group(conn, p)
                 draft = _web_display_draft(conn, p["id"])
-                rows.append((p, group, draft))
+                rows.append((p, group, draft, marks.get(p["id"]),
+                             tags_by_pid.get(p["id"], [])))
             if web["_group"] != "all":
                 rows = [r for r in rows if r[1] == web["_group"]]
+            if web["_tag"] != "all":
+                rows = [r for r in rows if web["_tag"] in r[4]]
             if web["_sort"] == "company":
                 rows.sort(key=lambda r: ((r[0]["company"] or "").lower(), r[0]["id"]))
             elif web["_sort"] == "updated":
                 rows.sort(key=lambda r: (r[0]["updated_at"] or "", r[0]["id"]),
                           reverse=True)
+            elif web["_sort"] == "tag":
+                rows.sort(key=lambda r: (
+                    (0, r[4][0], r[0]["id"]) if r[4] else (1, "", r[0]["id"])))
             else:
                 rows.sort(key=lambda r: r[0]["id"])
             total = len(rows)
@@ -3214,21 +3374,43 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                     return "(no draft)"
                 return f"{esc(draft['subject'])} [{esc(draft['status'])}]"
 
+            def mark_cell(p, mark):
+                def form(value, label):
+                    active = mark == value
+                    pressed = "true" if active else "false"
+                    cls = ' class="active"' if active else ""
+                    return (
+                        f'<form method="post" action="/p/{p["id"]}/mark">'
+                        f'<input type="hidden" name="mark" value="{value}">'
+                        f'<button type="submit" aria-pressed="{pressed}"{cls}>'
+                        f'{label}</button></form>')
+                return form("sent", "Sent") + form("skipped", "Skipped")
+
             def row_html(r):
-                p, group, draft = r
-                cells = [f'<a href="/p/{p["id"]}">{esc(p["company"] or p["id"])}</a>']
+                p, group, draft, mark, ptags = r
+                cells = []
+                if full:
+                    cells.append(str(p["id"]))
+                cells.append(
+                    f'<a href="/p/{p["id"]}">{esc(p["company"] or p["id"])}</a>')
                 if full:
                     cells += [esc(p["email"] or ""), esc(p["role"] or ""),
                               esc(group)]
+                cells.append(esc(", ".join(ptags) if ptags else "(none)"))
                 cells.append(draft_cell(draft))
                 if full:
                     cells.append(esc(p["updated_at"] or ""))
-                return "<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+                cells.append(mark_cell(p, mark))
+                cls = ' class="marked"' if mark else ""
+                return (f"<tr{cls}>"
+                        + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
 
             def header_row():
-                cols = ["Company"] + (
-                    ["Contact", "Role", "Group"] if full else []) + ["Draft"] + (
-                    ["Updated"] if full else [])
+                if full:
+                    cols = ["ID", "Company", "Contact", "Role", "Group",
+                            "Tags", "Draft", "Updated", "Mark"]
+                else:
+                    cols = ["Company", "Tags", "Draft", "Mark"]
                 return ("<tr>" + "".join(f"<th>{c}</th>" for c in cols) + "</tr>")
 
             def params_for(pg):
@@ -3244,15 +3426,21 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                          f'<option value="{g}"'
                          f'{" selected" if web["_group"] == g else ""}>{g}</option>'
                          for g in ("all",) + _WEB_GROUPS)
+                     + '</select><select name="tag">'
+                     + "".join(
+                         f'<option value="{esc(t)}"'
+                         f'{" selected" if web["_tag"] == t else ""}>'
+                         f'{esc(t)}</option>'
+                         for t in ["all"] + all_tags)
                      + '</select><select name="sort">'
                      + "".join(
                          f'<option value="{s}"'
                          f'{" selected" if web["_sort"] == s else ""}>{s}</option>'
-                         for s in ("id", "company", "updated"))
+                         for s in ("id", "company", "updated", "tag"))
                      + '</select><button type="submit">Search</button></form>']
             parts.append(
                 f"<p>Filter: q={esc(q) or '(any)'} group={esc(web['_group'])} "
-                f"sort={esc(web['_sort'])} page={page} of "
+                f"tag={esc(web['_tag'])} sort={esc(web['_sort'])} page={page} of "
                 f"{max(1, -(-total // size))} ({total} prospects)</p>")
             if not page_rows:
                 parts.append("<p>(none)</p>")
@@ -3283,15 +3471,21 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                 return
             web = dict(web)
             web["_group"] = web.get("_group") or web["web_default_group"]
+            web["_tag"] = web.get("_tag") or web.get("web_default_tag", "all")
             web["_sort"] = web.get("_sort") or web["web_sort"]
             group, _label = outbox._group(conn, p)
             draft = _web_display_draft(conn, p["id"])
+            ptags = [r["tag"] for r in conn.execute(
+                "SELECT tag FROM prospect_tags WHERE prospect_id = ? "
+                "ORDER BY tag", (pid,))]
+            tags_line = ", ".join(ptags) if ptags else "(none)"
             suppressed, reason = (outbox._suppression_reason(p["email"])
                                           if p["email"] else (False, None))
             email = p["email"] or "(none)"
             out = [f"<h1>{esc(p['company'] or pid)}</h1>",
                    f"<p>Group: {esc(group)} | Status: {esc(p['status'])}"
-                   f" | Role: {esc(p['role'] or 'unknown')}</p>"]
+                   f" | Role: {esc(p['role'] or 'unknown')}</p>",
+                   f"<p>Tags: {esc(tags_line)}</p>"]
             if suppressed:
                 subject_line = draft["subject"] if draft is not None else "(none)"
                 body_text = f"Suppressed: {email} ({reason or ''})"
@@ -3364,6 +3558,7 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                 return
             web = dict(web)
             web["_group"] = web.get("_group") or web["web_default_group"]
+            web["_tag"] = web.get("_tag") or web.get("web_default_tag", "all")
             web["_sort"] = web.get("_sort") or web["web_sort"]
             content = (
                 f"<h1>Edit draft {did}</h1>"
@@ -3396,6 +3591,7 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
                 web = dict(state.startup)
                 web.update(state.reload())
                 web["_group"] = web["web_default_group"]
+                web["_tag"] = web["web_default_tag"]
                 web["_sort"] = web["web_sort"]
                 try:
                     self._dispatch(parsed.path, qs, web, cookie_hdr if set_cookie else {})
@@ -3413,19 +3609,27 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
         def _dispatch(self, path, qs, web, extra):
             m_mut = re.fullmatch(r"/draft/(\d+)/(approve|skip|edit)", path)
             m_edit = re.fullmatch(r"/draft/(\d+)/edit", path)
+            m_mark = re.fullmatch(r"/p/(\d+)/mark", path)
             m_prospect = re.fullmatch(r"/p/(\d+)", path)
             is_get_route = path == "/" or m_prospect or m_edit
+            if self.command == "GET" and m_mark:
+                self._plain(405, "Method not allowed", "mutations are POST-only")
+                return
             if self.command == "GET" and m_mut and not m_edit:
                 self._plain(405, "Method not allowed", "mutations are POST-only")
                 return
             if self.command == "POST":
-                if not m_mut:
-                    if is_get_route:
-                        self._plain(405, "Method not allowed")
-                    else:
-                        self._plain(404, "Not found", f"unknown route {path}")
+                if m_mut:
+                    self._post_action(
+                        int(m_mut.group(1)), m_mut.group(2), web, extra)
                     return
-                self._post_action(int(m_mut.group(1)), m_mut.group(2), web, extra)
+                if m_mark:
+                    self._post_mark(int(m_mark.group(1)), web, extra)
+                    return
+                if is_get_route:
+                    self._plain(405, "Method not allowed")
+                else:
+                    self._plain(404, "Not found", f"unknown route {path}")
                 return
             if self.command != "GET":
                 self._plain(405, "Method not allowed")
@@ -3439,30 +3643,54 @@ def _make_web_server(vault: Vault, config: Config, host: str, port: int,
             else:
                 self._plain(404, "Not found", f"unknown route {path}")
 
-        def _post_action(self, did, verb, web, extra):
+        def _read_form(self):
             ctype = (self.headers.get("Content-Type") or "")
             if ctype.split(";", 1)[0].strip().lower() != \
                     "application/x-www-form-urlencoded":
                 self._plain(400, "Bad request",
                             "form content-type required")
-                return
+                return None
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
                 self._plain(400, "Bad request", "invalid Content-Length")
-                return
+                return None
             if length > _WEB_MAX_BODY:
                 self._plain(413, "Payload too large", "body exceeds 1,000,000 bytes")
-                return
+                return None
             raw = self.rfile.read(length) if length > 0 else b""
             if len(raw) != length:
                 self._plain(400, "Bad request", "truncated body")
-                return
+                return None
             try:
-                form = urllib.parse.parse_qs(
+                return urllib.parse.parse_qs(
                     raw.decode("utf-8"), keep_blank_values=True)
             except (UnicodeDecodeError, ValueError):
                 self._plain(400, "Bad request", "body is not utf-8 form data")
+                return None
+
+        def _post_mark(self, pid, web, extra):
+            form = self._read_form()
+            if form is None:
+                return
+            conn = vault.connect()
+            if conn.execute("SELECT id FROM prospects WHERE id = ?",
+                            (pid,)).fetchone() is None:
+                self._plain(404, "Not found", f"unknown prospect {pid}")
+                return
+            mark = (form.get("mark") or [""])[0].strip().lower()
+            if mark not in ("sent", "skipped"):
+                raise OutboundError("mark must be sent or skipped")
+            result = ProspectMarks(vault).toggle(pid, mark)
+            audit_mark = (result["state"] if result["action"] == "mark"
+                          else result["previous"])
+            append_audit(vault, "web", result["action"],
+                         {"prospect": pid, "mark": audit_mark})
+            self._respond(302, "", {"Location": "/", **(extra or {})})
+
+        def _post_action(self, did, verb, web, extra):
+            form = self._read_form()
+            if form is None:
                 return
             conn = vault.connect()
             try:
@@ -3602,6 +3830,7 @@ def build_parser() -> argparse.ArgumentParser:
     di.add_argument("--results")
     di.add_argument("--limit", type=int)
     di.add_argument("--target-type")
+    di.add_argument("--tag")
 
     re_ = add("research")
     re_.add_argument("prospect_id", nargs="?", type=int)
@@ -3652,7 +3881,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "unset/0 scans upward from 8765)")
     sv.epilog = ("web_* config keys (13.6): web_host=0.0.0.0 web_port=8765 "
                  "web_preset=bare web_landing=today web_default_group=all "
-                 "web_default_query= web_sort=id web_page_size=50 "
+                 "web_default_query= web_default_tag=all "
+                 "web_sort=id|company|updated|tag web_page_size=50 "
                  "web_columns=full web_sections=dossier,evidence,history "
                  "web_footer=true web_strict=true; token from "
                  "OUTBOUND_WEB_TOKEN env or secret_file, never TOML")
@@ -3790,11 +4020,12 @@ def cmd_discover(args):
     adapter = DiscoveryAdapter(vault, cfg)
     prospects = adapter.discover(
         args.query, tool=args.tool, results=args.results, limit=args.limit,
-        target_type=args.target_type)
+        target_type=args.target_type, tag=args.tag)
     data = {"added": adapter.last_added, "deduped": adapter.last_deduped,
-            "prospects": prospects}
+            "tag": adapter.last_tag, "prospects": prospects}
     return _emit(args, "discover", data,
                  f"{adapter.last_added} added, {adapter.last_deduped} deduped, "
+                 f"tag {adapter.last_tag or '(none)'}, "
                  f"{len(prospects)} prospect(s) in the vault")
 
 

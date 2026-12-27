@@ -3,8 +3,8 @@
 | Artifact | Portable CLI-native agent skill for developer outbound: prospect discovery, research, pitch drafting, harness approval, throttled send, reply triage, calendar coordination |
 |---|---|
 | Date | 2026-12-22 |
-| Status | FROZEN (revision 29); Amendment 4 frozen 2026-12-25 |
-| Decisions | 358 (D1 to D358), 0 OPEN |
+| Status | FROZEN (revision 30); Amendment 5 frozen 2026-12-27 |
+| Decisions | 381 (D1 to D381), 0 OPEN |
 | Completeness at draft | 100% |
 | Skill version | 0.9.0 |
 | Author | jjjardev (Oracle); drafted by the Scribe |
@@ -55,6 +55,8 @@ One SQLite database in the data directory (default `outbound_data/vault.db`), sc
 | `replies` | id PK, message_id UNIQUE, prospect_id FK nullable, raw_ref, received_at, intent, confidence, classifier (rule/agent), suggested_action, status (matched/quarantined) | Reply triage (D13) (D31) (D32) (D44) |
 | `meetings` | id PK, reply_id FK, slots_json, ics_path, status (proposed/booked/declined) | Calendar coordination (D18) (D33) (D49) |
 | `suppressions` | id PK, scope (email/domain), value, reason, created_at; unique(scope, value) | Do-not-contact list (D21) (D36) (D61) |
+| `prospect_marks` | prospect_id PK FK, mark (sent/skipped CHECK), marked_at | Manual web-index mark per prospect (D360) |
+| `prospect_tags` | prospect_id FK, tag, created_at; PK(prospect_id, tag), index on tag | Discovery-query/campaign tags per prospect (D366) |
 
 - `research_fts` is an FTS5 virtual table over research notes, with a LIKE fallback when FTS5 is unavailable. (D26) (D51)
 - A send row moves pending to confirmed on SMTP acceptance, or pending to failed only on a definitive rejection; a draft with a pending attempt is unclaimable. (D78)
@@ -247,7 +249,7 @@ One line per action; `--json` is available everywhere, and global flags include 
 | Action | Syntax | Key flags | Exit |
 |---|---|---|---|
 | `profile` | `profile build [--url U] [--repo PATH]... [--resume FILE]...` · `profile set --kind icp --file F` · `profile list` | sources, kind | 0/1/2 |
-| `discover` | `discover --query Q [--tool CMD] [--results F] [--limit N]` | adapter, dedupe; MCP results win when both | 0/1/2 |
+| `discover` | `discover --query Q [--tool CMD] [--results F] [--limit N] [--tag TAG]` | adapter, dedupe, run tag; MCP results win when both | 0/1/2 |
 | `research` | `research <prospect-id> \| --all [--url U]... [--limit N]` | guard, notes | 0/1/2 |
 | `draft` | `draft prepare --prospect ID` · `draft add --prospect ID --subject S --body-file F` · `draft schedule --prospect ID [--delay Nd]` | evidence check | 0/1/2 |
 | `queue` | `queue [--list] [--show ID] [--approve ID...] [--skip ID...] [--edit ID [--subject S --body-file F]]` | explicit ids; `--edit` needs a TTY or the flags | 0/1/2 |
@@ -268,7 +270,7 @@ The JSON envelope is `{"ok": true, "action": "<name>", "data": {...}}` or `{"ok"
 
 - **Context pack** (`draft prepare`): markdown with an `Output contract:` line, then `## Profile evidence`, `## ICP`, `## Prospect research` (each claim tagged `[V#<source-id>]`, `[E]`, or `[H]`), and a closing `## Source Links` block of `[#<id>] <url>` lines. (D19) (D29) (D109)
 - **Research note**: markdown with the same tag discipline and Source Links block. (D19) (D109)
-- **Export record**: a header `{"tool": "outbound-export/1", "suppressions": [...]}` followed by one JSON object per prospect `{prospect, profile_revisions {stack, project, icp}, research[], drafts[], sends[], replies[], meetings[]}`; each suppression is exported once. (D105) (D109) (D113)
+- **Export record**: a header `{"tool": "outbound-export/1", "suppressions": [...]}` followed by one JSON object per prospect `{prospect, profile_revisions {stack, project, icp}, research[], drafts[], sends[], replies[], meetings[], threads[], mark, tags[]}` where `mark` is `null` or `{state, marked_at}` and `tags` is a sorted list of strings (amended by Amendment 5); each suppression is exported once. (D105) (D109) (D113) (D364) (D371) (D379)
 - **Untrusted content** is wrapped in `<untrusted source="...">` blocks inside artifacts. (D42) (D109)
 
 Per-action `data` shapes (the `--json` envelope):
@@ -276,7 +278,7 @@ Per-action `data` shapes (the `--json` envelope):
 | Action | `data` |
 |---|---|
 | `profile build/set/list` | `{stack[], projects[], icp, revision}` |
-| `discover` | `{added, deduped, prospects[]}` |
+| `discover` | `{added, deduped, tag, prospects[]}` where each prospect carries a sorted `tags` list (amended by Amendment 5) |
 | `research` | `{prospect, note_ref, tags}` |
 | `draft prepare/add/schedule` | `{context_ref}` / `{draft_id}` / `{draft_id, scheduled_at}` |
 | `queue` | `{drafts[]}` or `{updated[]}` |
@@ -743,17 +745,17 @@ Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and 
 - 3.133. `serve [--host H] [--port N]` MUST run a stdlib `ThreadingHTTPServer` for the life of the process, MUST print the startup URLs once (stderr banner; with `--json`, one envelope whose data is `{host, port, urls}` printed before serving), and MUST exit 0 on a clean Ctrl-C shutdown (3.148) and 2 on a startup, config, or bind failure. (D289) (D291)
 - 3.134. Bind MUST resolve `--host` over `OUTBOUND_WEB_HOST` over TOML `web_host` over the default `0.0.0.0`. Port provenance MUST be tracked through that resolution: an explicit port (from `--port`, the environment, or TOML `web_port`) that is occupied MUST exit 2 naming the bind failure, with no scanning; only when no explicit port is set, or the resolved value is 0, MUST `serve` scan upward from 8765 to the first free port at or below 65535, exiting 2 when the scan is exhausted. An empty-string environment value for any `web_*` key counts as unset (D338). When bound to a wildcard address the startup banner MUST list the loopback URL plus each non-loopback IPv4 URL of this host (or the loopback URL alone when none exists) so a phone on the same Wi-Fi can browse. (D276) (D282) (D290) (D301) (D318)
 - 3.135. Access MUST be gated by a token taken from `OUTBOUND_WEB_TOKEN` (environment, else the 0600 `secret_file` per 3.46 as scoped by 3.132), or generated ephemerally at startup when unset. A provided token shorter than 16 characters MUST exit 2 at startup; an ephemeral token MUST carry at least 128 bits (`secrets.token_urlsafe(32)`). A GET carrying `?token=` with a valid value (constant-time comparison, `hmac.compare_digest`, applied to the cookie value as well) MUST be answered with a 302 to the same path preserving every non-token query parameter and dropping the token, plus `Set-Cookie: outbound_web=<token>; HttpOnly; SameSite=Strict; Path=/`; a token parameter on a non-GET request MUST authenticate that request without any redirect and MUST also set the same cookie so the 3.137 success redirect loads. Every URL in the startup banner and the --json envelope MUST carry `?token=`. An empty-string environment value for `OUTBOUND_WEB_TOKEN`, `OUTBOUND_WEB_HOST`, or `OUTBOUND_WEB_PORT` counts as unset (D338). Every request MUST present the cookie or a valid token parameter, and a missing or invalid token MUST get a plain 401 page. The token MUST appear only in the startup banner/URL (the sole stderr exception to 3.150) and MUST never appear in pages, request logs, or audit payloads. Accepted threat model, recorded: plaintext HTTP on a LAN for a single-operator tool; a sniffed cookie or token grants approve/skip/edit until restart (ephemeral) or token rotation by restart (provided). (D277) (D290) (D308) (D329) (D339)
-- 3.136. The UI MUST read the vault fresh per request through the `--config` resolution (no caching across requests), and MUST write only through `DraftQueue.approve`, `DraftQueue.skip`, and `DraftQueue.edit` plus an `append_audit` event with actor `web`. Status transitions are inherited from those methods; the web layer additionally MUST refuse approval of a draft whose prospect is suppressed, and MUST run the 3.25 body-URL evidence check on web edits (3.137), since those gates are not inherited. There MUST be no send route: a POST to an unknown or send-shaped path is a plain 404. (D279) (D280) (D293) (D306) (D319)
-- 3.137. Routes MUST be: `GET /` (the index, 3.138), `GET /p/<id>` (prospect detail, 3.139), `GET /draft/<id>/edit` (edit form), `POST /draft/<id>/edit`, `POST /draft/<id>/approve`, and `POST /draft/<id>/skip`. Mutations MUST be POST-only (a GET on a mutation path is a plain 405), MUST redirect to the prospect page on success, and MUST require the media type `application/x-www-form-urlencoded` (parameters such as `; charset=UTF-8` are accepted; anything else is a plain 400); the edit form fields MUST be `subject` and `body`, approve/skip carry no fields (the draft id is in the path), and a request body over 1,000,000 bytes MUST get a plain 413 without being processed. Authentication MUST be checked before the request body is read, and every rejection decided before the body is read (401, 404, 405, media-type 400, and 413 alike) MUST send `Connection: close` instead of leaving an unread body on a keep-alive connection. `DraftQueue.edit` MUST gain a `body_text` parameter (mutually exclusive with `body_file`, both given is an `OutboundError`) used by the web edit route after the 3.136 evidence check; the CLI `--subject`/`--body-file` surface is unchanged. Status precedence MUST be: authentication (401), route existence (404), method (405), content-type and size (400/413), then validation and engine errors (400). (D278) (D306) (D319) (D326) (D339) (D340)
+- 3.136. The UI MUST read the vault fresh per request through the `--config` resolution (no caching across requests), and MUST write only through `DraftQueue.approve`, `DraftQueue.skip`, and `DraftQueue.edit` plus an `append_audit` event with actor `web`; for Amendment 5 the UI may additionally write `prospect_marks` only through the engine method `ProspectMarks.toggle(prospect_id, mark)` plus one `append_audit` event with actor `web` (3.161-3.162). Status transitions are inherited from those methods; the web layer additionally MUST refuse approval of a draft whose prospect is suppressed, and MUST run the 3.25 body-URL evidence check on web edits (3.137), since those gates are not inherited. There MUST be no send route: a POST to an unknown or send-shaped path is a plain 404. (D279) (D280) (D293) (D306) (D319) (D376)
+- 3.137. Routes MUST be: `GET /` (the index, 3.138), `GET /p/<id>` (prospect detail, 3.139), `GET /draft/<id>/edit` (edit form), `POST /draft/<id>/edit`, `POST /draft/<id>/approve`, `POST /draft/<id>/skip`, and `POST /p/<id>/mark` (3.161). Mutations MUST be POST-only (a GET on a mutation path is a plain 405), MUST redirect to the prospect page on success except `POST /p/<id>/mark` which redirects to `/` (3.161), and MUST require the media type `application/x-www-form-urlencoded` (parameters such as `; charset=UTF-8` are accepted; anything else is a plain 400); the edit form fields MUST be `subject` and `body`, approve/skip carry no fields (the draft id is in the path), mark carries the `mark` field (3.161), and a request body over 1,000,000 bytes MUST get a plain 413 without being processed. Authentication MUST be checked before the request body is read, and every rejection decided before the body is read (401, 404, 405, media-type 400, and 413 alike) MUST send `Connection: close` instead of leaving an unread body on a keep-alive connection. `DraftQueue.edit` MUST gain a `body_text` parameter (mutually exclusive with `body_file`, both given is an `OutboundError`) used by the web edit route after the 3.136 evidence check; the CLI `--subject`/`--body-file` surface is unchanged. Status precedence MUST be: authentication (401), route existence (404), method (405), content-type and size (400/413), then validation and engine errors (400). (D278) (D306) (D319) (D326) (D339) (D340) (D376)
 - 3.138. The index MUST list each prospect once in exactly one TODAY group assigned by 3.108's precedence (send, reply, wait, suppress), in that order, unless `web_landing` is `all`, which lists one flat table instead. Pagination MUST slice the single global ordered list (3.141 sort, after the group filter) and render a heading for each group present on the page, so a group may split across pages; `web_default_group`/`group` filter applies before pagination. Each row MUST link to `/p/<id>` and, when a displayed draft exists (3.139), name its subject and status. (D283) (D305) (D321)
 - 3.139. The detail page MUST show the prospect identity, group, and draft status; the displayed draft MUST be selected exactly as in 3.109 (the newest approved draft, else the newest `draft`-status draft, else none; skipped drafts are never displayed as current). With a draft it MUST show `To:` (the prospect address or `(none)`), `Subject:`, and the body in a selectable `<pre>` block, and MUST render approve, skip, and edit controls for the displayed draft subject to its status and suppression (approve only while `draft` and the prospect is not suppressed, skip while `draft` or `approved`); a suppressed prospect shows the suppression reason in place of the approve control. With no displayed draft it MUST show `To: <address or (none)>`, `Subject: (none)`, and a `No draft.` body line, mirroring 3.109. The sections enabled by `web_sections` MUST additionally show: the newest dossier file (3.107's glob, or `none`), the evidence links (the union of: every string value in the prospect's parsed `signals_json`, walked recursively, that parses as an http/https URL (an unparseable `signals_json` contributes none); the URLs in its research notes' Source Links sections; and the `sources.origin` values named by its research `evidence_refs`), and a history section (draft, send, reply, and meeting counts). A suppressed prospect MUST show the 3.109 suppression notice in place of the body; suppression wins over the no-draft rendering, so a suppressed prospect with no draft shows `Subject: (none)` with the notice as its body. (D284) (D305) (D322) (D323) (D324) (D337)
 - 3.140. Copying MUST work with JavaScript disabled (the body is selectable text) and MUST offer a tap-to-copy button using the clipboard API with a textarea fallback when scripting is available. No other JavaScript is required by any page. (D285)
-- 3.141. Search MUST be server-side: `q` matches company, person, or email case-insensitively by substring; `group` filters to one 3.108 group or `all`; `sort` is one of `id` (default, ascending), `company`, or `updated` (updated_at descending); pagination uses `page` (1-based, default 1) at `web_page_size` rows per page with previous/next links, and the active filter MUST be shown on the index. A non-integer or below-1 `page`, or a `page_size` outside 1-200, MUST get a plain 400 page. A page past the last row MUST render the index chrome with no headings and no rows, a previous link to page-1 when page is above 1, and no next link. (D286) (D305) (D321) (D338)
+- 3.141. Search MUST be server-side: `q` matches company, person, or email case-insensitively by substring; `group` filters to one 3.108 group or `all`; for Amendment 5 `tag` filters to one exact normalized tag or `all` (3.172) and filter order is q, group, tag, sort, then pagination; `sort` is one of `id` (default, ascending), `company`, `updated` (updated_at descending), or, for Amendment 5, `tag` (3.173); pagination uses `page` (1-based, default 1) at `web_page_size` rows per page with previous/next links, and the active filter MUST be shown on the index. A non-integer or below-1 `page`, or a `page_size` outside 1-200, MUST get a plain 400 page. A page past the last row MUST render the index chrome with no headings and no rows, a previous link to page-1 when page is above 1, and no next link. (D286) (D305) (D321) (D338) (D377)
 - 3.142. Flexible behaviour is exactly the bounded `web_*` key set in §13.6 (preset, landing, default group/query, sort, page size, columns, sections, footer, strict) under the §5.1 precedence; a harness request that maps to no key in the set MUST be reported to the operator, never silently dropped or applied by a side channel (AC-158, manual). (D300) (D305) (D311) (D332)
-- 3.143. `serve` MUST re-read and re-validate the configuration file and environment on every request for the reloadable `web_*` keys only (`web_preset`, `web_landing`, `web_default_group`, `web_default_query`, `web_sort`, `web_page_size`, `web_columns`, `web_sections`, `web_footer`); non-web keys, `web_host`, `web_port`, `web_strict`, and the token stay fixed at startup. A valid edit to a startup-only key mid-run MUST be ignored with a warning banner naming it as restart-required, never silently applied or dropped. A reload that fails validation MUST keep the last-good web config, write an error line to stderr, and show a warning banner naming the problem; an invalid config at startup MUST exit 2 before binding. Under `web_strict=false` an unknown `web_*` key is ignored with a stderr warning, while an invalid value for a known key still falls back to last-good. This validation MUST live in the `serve` path only: other actions ignore `web_*` keys entirely. (D302) (D303) (D310) (D327)
-- 3.144. One-off overrides ride query parameters for that visit only: `preset`, `group`, `q`, `sort`, `page_size`, and `columns` may override config values after the same validation as §13.6, and an invalid override value MUST get a plain 400 page. Security keys (`web_host`, `web_port`, the token, `web_strict`) MUST NOT be settable by query or any UI surface. (D307) (D308)
-- 3.145. Presentation MUST be one of the named presets `bare` (default), `compact`, `large-text`, or `night`, each page's `<body>` MUST carry `data-preset="<preset>"`, rendered entirely server-side with inline CSS and no external assets, fonts, or scripts other than the 3.140 copy handler; under about 640px every preset MUST lay out single-column with tables stacked (3.138 rows remain readable without horizontal scrolling). `web_columns=full` MUST show ID, Company, Contact, Role, Group, Draft (subject and status), and Updated; `compact` MUST show Company and Draft only. (D274) (D304) (D288) (D330)
-- 3.146. When `web_footer` is true (the default), every page MUST carry a footer naming the active preset and the effective non-secret web settings (landing, group, sort, page size); when false, no footer is rendered. The token and secrets MUST never appear in any page. (D312) (D328)
+- 3.143. `serve` MUST re-read and re-validate the configuration file and environment on every request for the reloadable `web_*` keys only (`web_preset`, `web_landing`, `web_default_group`, `web_default_query`, `web_default_tag`, `web_sort`, `web_page_size`, `web_columns`, `web_sections`, `web_footer`); non-web keys, `web_host`, `web_port`, `web_strict`, and the token stay fixed at startup. A valid edit to a startup-only key mid-run MUST be ignored with a warning banner naming it as restart-required, never silently applied or dropped. A reload that fails validation MUST keep the last-good web config, write an error line to stderr, and show a warning banner naming the problem; an invalid config at startup MUST exit 2 before binding. Under `web_strict=false` an unknown `web_*` key is ignored with a stderr warning, while an invalid value for a known key still falls back to last-good. This validation MUST live in the `serve` path only: other actions ignore `web_*` keys entirely. (D302) (D303) (D310) (D327) (D377)
+- 3.144. One-off overrides ride query parameters for that visit only: `preset`, `group`, `q`, `tag`, `sort`, `page_size`, and `columns` may override config values after the same validation as §13.6, and an invalid override value MUST get a plain 400 page. Security keys (`web_host`, `web_port`, the token, `web_strict`) MUST NOT be settable by query or any UI surface. (D307) (D308) (D377)
+- 3.145. Presentation MUST be one of the named presets `bare` (default), `compact`, `large-text`, or `night`, each page's `<body>` MUST carry `data-preset="<preset>"`, rendered entirely server-side with inline CSS and no external assets, fonts, or scripts other than the 3.140 copy handler; under about 640px every preset MUST lay out single-column with tables stacked (3.138 rows remain readable without horizontal scrolling). For Amendment 5 and later, 3.171 supersedes the column-set assertions below: `web_columns=full` MUST show ID, Company, Contact, Role, Group, Tags, Draft (subject and status), Updated, and Mark; `compact` MUST show Company, Tags, Draft, and Mark. (D274) (D304) (D288) (D330) (D375)
+- 3.146. When `web_footer` is true (the default), every page MUST carry a footer naming the active preset and the effective non-secret web settings (landing, group, tag, sort, page size); when false, no footer is rendered. The token and secrets MUST never appear in any page. (D312) (D328) (D377)
 - 3.147. All vault and file content MUST be HTML-escaped before rendering, dossier and thread text MUST stay escaped plain text (never converted from raw HTML, never injected), evidence URLs MUST render as links only with an http or https scheme and as plain text otherwise, and config MUST NOT be able to inject CSS or HTML. Fetched pages and replies remain untrusted data (3.23). (D313) (D42)
 - 3.148. There MUST be no shutdown endpoint; Ctrl-C MUST close the server cleanly and exit 0. (D291)
 - 3.149. Errors MUST be plain pages with the precedence of 3.137: unauthenticated requests are 401 (3.135), unknown routes and prospects/drafts are 404, GET on a mutation path is 405, invalid content-type, overrides, or parameters are 400, and an oversized body is 413. An engine `OutboundError` from an action MUST render a 400 page carrying its message with absolute filesystem paths replaced by their basenames; any other exception MUST render a plain 500 page (`internal error`) with the traceback written to stderr only. No stack trace, absolute path, or secret MUST appear in any HTTP response. (D292) (D325) (D326)
@@ -780,7 +782,7 @@ Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and 
 - AC-153. `serve --json` emits one startup envelope `{host, port, urls}` on stdout before serving with every URL carrying `?token=`, and the process then answers HTTP on that port (D339). (D289)
 - AC-154. On a wildcard bind the startup banner lists the loopback URL and each non-loopback IPv4 URL of the host, or the loopback URL alone when none exists, and every listed URL carries `?token=`. (manual) (D282) (D339)
 - AC-155. Each preset renders its distinguishing CSS hook, asserted by the body's `data-preset` attribute value, on every page, and below 640px the index stacks single-column without horizontal scrolling. (manual) (D304) (D288)
-- AC-156. `web_columns=full` shows the 3.145 column set and `compact` shows Company and Draft only. (D305) (D330)
+- AC-156. Scoped to Amendment 3/revision 28: `web_columns=full` shows the 3.145 column set with `compact` showing columns `Company`, `Draft` only, while from Amendment 5 onward 3.171/AC-205/AC-206 govern the column sets. (D305) (D330) (D375)
 - AC-157. README.md, skill.md, and HANDOFF.md document `serve`, the §13.6 schema, and the token rule. (manual) (D296)
 - AC-158. A harness request outside the §13.6 key set is reported to the operator in conversation (3.142); the engine cannot observe this. (manual) (D332)
 - AC-159. A forced engine error whose message embeds an absolute path renders with the basename only, and a forced handler fault renders the plain 500 page with no traceback in the body (the traceback is on stderr). (D325) (D339)
@@ -819,7 +821,8 @@ Status: FROZEN at revision 28; the pre-freeze abstract was confirmed (D342) and 
 | `web_landing` | `today` | `OUTBOUND_WEB_LANDING` | One of `today` (3.108 groups), `all` (flat); reloadable | (D283) (D305) (D327) |
 | `web_default_group` | `all` | `OUTBOUND_WEB_DEFAULT_GROUP` | One of `all`, `send`, `reply`, `wait`, `suppress`; reloadable | (D305) (D327) |
 | `web_default_query` | empty | `OUTBOUND_WEB_DEFAULT_QUERY` | Default `q` applied on the index; reloadable | (D305) (D327) |
-| `web_sort` | `id` | `OUTBOUND_WEB_SORT` | One of `id`, `company`, `updated`; reloadable | (D305) (D327) |
+| `web_default_tag` | `all` | `OUTBOUND_WEB_DEFAULT_TAG` | empty/whitespace-only/`all` or a tag-normalized string (normalized on read), default tag filter; reloadable | (D370) (D377) |
+| `web_sort` | `id` | `OUTBOUND_WEB_SORT` | One of `id`, `company`, `updated`, `tag`; reloadable | (D305) (D327) (D370) |
 | `web_page_size` | `50` | `OUTBOUND_WEB_PAGE_SIZE` | Integer 1-200; reloadable | (D305) (D327) |
 | `web_columns` | `full` | `OUTBOUND_WEB_COLUMNS` | One of `full`, `compact`; reloadable | (D305) (D327) |
 | `web_sections` | `dossier,evidence,history` | `OUTBOUND_WEB_SECTIONS` | Comma list subset of `dossier`, `evidence`, `history` (`audit` accepted as an alias of `history`); reloadable | (D284) (D305) (D327) (D334) |
@@ -867,3 +870,166 @@ Status: FROZEN at revision 29; the pre-freeze abstract was confirmed (D355) and 
 | Action | Syntax | Key flags | Exit |
 |---|---|---|---|
 | `serve.sh` (launcher) | `./serve.sh [--host H] [--port N]` | Arguments pass verbatim to `serve` (3.153); the startup banner shape is 3.133's, while the `--json` envelope is direct-engine only and unreachable through the wrapper (3.153) | 0/2 after exec; 1/127 launcher failures (D352) |
+
+## 15. Amendment 5 (2026-12-27): manual index marks and prospect tags (revision 30)
+
+Status: FROZEN at revision 30; pre-freeze abstract confirmed (D373) and cold review rounds 1-2 ended at zero blockers and zero majors (spec/review-findings-a5.md; R2-12 deferred as pre-existing baseline pruning warning). This is an amendment to the existing spec (D359), decisions continue after D358. Traceability follows D146/D166: §15.1 rules are §3 lines, §15.2 ACs as §7 lines, §15.3 as §9, §15.4 as §4-style non-rules, and §15.5 as a §5.2-style data/appendix note. The increment scope is the operator's manual `sent`/`skipped` marks plus discovery-query/campaign tags on prospects, with web index display, filtering, and sorting; the base §2/§5.2/§5.3/§13.6 rows are updated in place per D379 and govern with this section. (D359) (D360) (D366) (D373) (D379) (D380) (D381)
+
+### 15.1 Normative behavior
+
+- 3.156. The web UI index MUST support a per-prospect manual mark with exactly three states: `sent`, `skipped`, or none; the mark MUST be persisted in the vault. (D360)
+- 3.157. Mark storage MUST be a `prospect_marks` table (`prospect_id` INTEGER PRIMARY KEY REFERENCES `prospects(id)`, `mark` TEXT NOT NULL CHECK in `('sent','skipped')`, `marked_at` TEXT NOT NULL) added by migration 4 with a `user_version` bump to 4; at most one row exists per prospect, no row means unmarked, and `marked_at` stores the UTC RFC 3339 timestamp `YYYY-MM-DDTHH:MM:SSZ`. (D360) (D378)
+- 3.158. Marking MUST be visual-only: it MUST NOT change `prospects.status`, `prospects.updated_at`, draft statuses, sends, sequences, suppression, or 3.108 grouping; a mark persists across later group changes until explicitly cleared, and CLI actions MUST NOT create or clear marks. (D361)
+- 3.159. Every index row in every group MUST have a trailing Mark control column in both `web_columns=full` and `web_columns=compact` modes (additive to 3.145's column sets as amended by 3.171); each row MUST render two POST forms/buttons labelled `Sent` and `Skipped` with `aria-pressed="true"` on the active mark button and `aria-pressed="false"` on the other (both `false` when unmarked), a marked row MUST carry `class="marked"`, an unmarked row MUST NOT carry `class="marked"`, the detail page MUST NOT render mark controls, and the mark feature adds no `web_*` key (the tag feature's `web_default_tag` is 3.172). (D362) (D374) (D377)
+- 3.160. A marked row MUST apply `text-decoration: line-through` to every table cell via inline CSS in every preset; both `sent` and `skipped` share the same struck style, and the controls remain clickable. (D362)
+- 3.161. The mark route MUST be POST `/p/<id>/mark` with form field `mark` equal to `sent` or `skipped`: posting the active mark clears it, posting the other mark switches directly, success returns 302 to `/`, and the route inherits 3.137's auth-before-body/content-type/size-limit/precedence rules plus 3.149 and 3.150 error and logging rules; an unknown prospect is 404 checked before mark validation, a missing or invalid `mark` is 400, and a GET is 405. (D363)
+- 3.162. Each successful mark POST MUST write or delete the `prospect_marks` row through `ProspectMarks.toggle(prospect_id, mark)` in one SQLite transaction with `marked_at` set to the current UTC RFC 3339 timestamp (updated on every set or switch) and commit it; `ProspectMarks.toggle` itself appends no audit event, and the web layer then appends exactly one audit event with actor `web`: setting or switching appends action `mark` with payload `{prospect, mark}` (the new state), and clearing appends action `unmark` with payload `{prospect, mark}` (the previous state); no other table is written. If the database write fails no audit event is appended and the 3.149 error path renders; if the audit append fails after the commit the mark stays committed, stderr records the failure, and the 3.149 plain 500 path renders. (D364) (D376) (D378)
+- 3.163. Export records MUST include per-prospect `"mark": null` or `{"state": "sent"|"skipped", "marked_at": "<UTC RFC 3339>"}`; `purge` MUST delete `prospect_marks` rows before `prospects` with `deleted` count key `prospect_marks` and one audit tombstone per non-empty table carrying payload `{table, rows}` per 3.49, and `stats` counts include the table. (D364) (D378)
+- 3.164. The release carrying this amendment MUST be outbound-agent version 0.7.0 with a CHANGELOG.md 0.7.0 entry, and README.md, skill.md, and HANDOFF.md MUST document the mark controls, vault persistence, strikethrough styling, route, audit events, and export/purge behavior. (D365)
+- 3.165. No CLI action or outbox file format changes; the only new CLI flag is `discover --tag TAG` (3.167), the only new config key is `web_default_tag` plus the `web_sort=tag` value (3.172-3.173), and the only new persistent surfaces are `prospect_marks`, `prospect_tags`, and the per-prospect export `mark` and `tags` fields (3.157, 3.163, 3.166, 3.174). (D374) (D379)
+- 3.166. Tag storage MUST be a `prospect_tags` table (`prospect_id` INTEGER NOT NULL REFERENCES `prospects(id)`, `tag` TEXT NOT NULL, `created_at` TEXT NOT NULL, PRIMARY KEY (`prospect_id`, `tag`)) plus an index `prospect_tags_tag` on (`tag`), added by migration 4; a prospect may have zero or more tags, each tag normalized as trimmed lowercase with internal whitespace collapsed to single spaces and MUST NOT be `all` (the reserved filter sentinel), no manual tag add/remove surface exists, and `created_at` stores UTC RFC 3339 timestamp `YYYY-MM-DDTHH:MM:SSZ`. (D366) (D377) (D378)
+- 3.167. `discover` MUST accept optional `--tag TAG`: a provided `--tag` that normalizes empty or to `all` exits 2 naming `--tag`; otherwise the run tag is the normalized `--tag` when given or the normalized `--query` when omitted; a query-derived tag that normalizes empty is skipped, a query-derived tag that normalizes to `all` exits 2 naming `--query`, and any exit-2 case writes no prospects. (D367) (D378)
+- 3.168. `discover` MUST insert the run tag for every added prospect and for every deduped existing prospect matched by email or company/person (`INSERT OR IGNORE`) regardless of the prospect's `source_tool`; discovery never removes tags. (D367) (D378)
+- 3.169. Migration 4 MUST backfill tags from `source_query` where `source_tool IS NULL OR source_tool != 'replies-paste'`, normalized per 3.166, skipping entries that normalize empty or to `all`; pasted-thread prospects stay untagged during backfill (later discovery may tag them per 3.168), and `created_at` is the migration time in UTC RFC 3339. (D368) (D378)
+- 3.170. `discover --json` data MUST gain `tag` (the normalized run tag or null) and each prospect object MUST gain `tags` (a sorted list of tag strings); 3.81's "only new field" clause is scoped to Amendment 1. (D367)
+- 3.171. Full index columns MUST be `ID`, `Company`, `Contact`, `Role`, `Group`, `Tags`, `Draft`, `Updated`, `Mark` in that order, and compact index columns MUST be `Company`, `Tags`, `Draft`, `Mark` in that order (extending 3.145 and scoping AC-156 to Amendment 3/revision 28 per D375); the Tags cell MUST show the prospect's tags sorted ascending joined by `, ` or `(none)` when untagged, and the detail page MUST show a read-only, escaped `Tags: ...` line or `Tags: (none)`. (D369) (D375)
+- 3.172. `web_default_tag` (default `all`, env `OUTBOUND_WEB_DEFAULT_TAG`, reloadable alongside 3.143's reloadable set) and the `?tag=` query override MUST normalize input like tags (trim, lowercase, collapse whitespace); empty, whitespace-only, or `all` means no tag filter; a non-empty normalized value filters to that exact tag, with an unknown tag rendering zero rows (not 400) and the index chrome; the dropdown MUST list `all` plus every distinct tag in the vault sorted ascending; filtering applies after `q` and `group` and before sort and pagination; the active filter line MUST include `tag=<value>`; invalid non-string `web_default_tag` follows the 3.143 startup exit-2 and reload last-good path. (D370) (D377)
+- 3.173. `web_sort` MUST accept `tag` in addition to 3.141's values; `sort=tag` MUST order tagged rows ascending by their lexicographically first tag with ascending id tiebreak and untagged rows last; `serve --help` and §13.6 MUST reflect `web_default_tag` and the `tag` sort value. (D370) (D377)
+- 3.174. Per-prospect export records MUST include `tags` (a sorted list of strings, `[]` when untagged); `purge` MUST delete `prospect_tags` rows before `prospects` with `deleted` count key `prospect_tags` and one audit tombstone per non-empty table carrying payload `{table, rows}` per 3.49, `stats` counts include the table, and outbox file formats stay unchanged. (D371) (D378)
+- 3.175. README.md, skill.md, and HANDOFF.md MUST document tags, `discover --tag`, the web Tags column, tag filter, `sort=tag`, and migration backfill behavior; the release carrying this amendment MUST include both the mark and tag features in its 0.7.0 CHANGELOG entry. (D372) (D365)
+
+### 15.2 Acceptance criteria (appended)
+
+- AC-167. Migration 4 creates the `prospect_marks` table with columns `prospect_id`, `mark`, `marked_at`. (D360)
+- AC-168. A schema-3 vault upgrades to schema 4 without losing existing rows. (D360)
+- AC-169. Posting `mark=sent` to `/p/<id>/mark` stores `sent` with a 302 to `/`. (D363)
+- AC-170. Posting `mark=skipped` to `/p/<id>/mark` stores `skipped` with a 302 to `/`. (D363)
+- AC-171. Posting the active mark again clears the mark with a 302 to `/`. (D363)
+- AC-172. Posting the other mark replaces the stored state directly with a 302 to `/`. (D363)
+- AC-173. An invalid or missing `mark` field returns a plain 400 page. (D363)
+- AC-174. An unknown prospect id on the mark route returns a plain 404 page. (D363)
+- AC-175. A GET on `/p/<id>/mark` returns a plain 405 page. (D363)
+- AC-176. An unauthenticated POST to `/p/<id>/mark` returns 401 before the body is read. (D363)
+- AC-177. The index renders a Mark column with buttons `Sent`, `Skipped` on every row in every group. (D362)
+- AC-178. The compact column mode renders the Mark column. (D362)
+- AC-179. A marked row carries `class="marked"`. (D362)
+- AC-180. The active mark button carries `aria-pressed="true"`. (D362)
+- AC-181. Marked rows apply `text-decoration: line-through` to every table cell in both states. (D362)
+- AC-182. The detail page renders no mark controls. (D362)
+- AC-183. Marking leaves `prospects.status` unchanged. (D361)
+- AC-184. Marking leaves `prospects.updated_at` unchanged. (D361)
+- AC-185. Marking leaves draft statuses unchanged. (D361)
+- AC-186. Marking leaves send rows unchanged. (D361)
+- AC-187. Marking leaves sequence rows unchanged. (D361)
+- AC-188. Marking leaves the 3.108 group unchanged. (D361)
+- AC-189. A mark persists across a later group change until cleared. (D361)
+- AC-190. CLI approve, skip, edit, schedule, send operations do not create or clear a mark. (D361)
+- AC-191. A successful mark or switch appends one `mark` audit event with actor `web` carrying the prospect id with the new mark. (D364)
+- AC-192. A successful clear appends one `unmark` audit event with actor `web` carrying the prospect id with the previous mark. (D364)
+- AC-193. Export records per prospect include `mark` as `null` or `{state, marked_at}`. (D364)
+- AC-194. Purge deletes rows from `prospect_marks`. (D364)
+- AC-195. README.md, skill.md, HANDOFF.md document the mark controls, vault persistence, strikethrough styling, route, audit events, export/purge behavior. (D365)
+- AC-196. The release carrying this amendment is 0.7.0 with a CHANGELOG.md 0.7.0 entry. (D365)
+- AC-197. Migration 4 creates the `prospect_tags` table with columns `prospect_id`, `tag`, `created_at`. (D366)
+- AC-198. Migration 4 backfills tags from `source_query` for discovery prospects while `replies-paste` prospects stay untagged during the migration backfill. (D368) (D378)
+- AC-199. `discover --query "Local Business"` tags added prospects with `local business`. (D367)
+- AC-200. `discover --query "q" --tag "Global Business"` tags prospects with `global business` instead of `q`. (D367)
+- AC-201. `discover --query q --tag " "` exits 2 naming `--tag` without writing prospects. (D367)
+- AC-202. A deduped existing prospect gains the run tag without a duplicate prospect row. (D367)
+- AC-203. `discover --json` prospect objects carry sorted `tags` lists. (D367)
+- AC-204. `discover --json` data carries the normalized run `tag` or null. (D367)
+- AC-205. The full index columns are `ID`, `Company`, `Contact`, `Role`, `Group`, `Tags`, `Draft`, `Updated`, `Mark` in that order. (D369)
+- AC-206. The compact index columns are `Company`, `Tags`, `Draft`, `Mark` in that order. (D369)
+- AC-207. A Tags cell lists sorted tags separated by `, ` or `(none)` when untagged. (D369)
+- AC-208. The detail page shows a read-only `Tags:` line. (D369)
+- AC-209. `?tag=local+business` filters the index to rows carrying the `local business` tag. (D370)
+- AC-210. `web_default_tag` reloads per request like the other reloadable web keys. (D370)
+- AC-211. `sort=tag` orders tagged rows by first tag ascending with untagged rows last. (D370)
+- AC-212. `web_sort=tag` is accepted by config validation. (D370)
+- AC-213. `serve --help` lists `web_default_tag=all`. (D370)
+- AC-214. Per-prospect export records include a sorted `tags` list. (D371)
+- AC-215. Purge deletes rows from `prospect_tags`. (D371)
+- AC-216. README.md, skill.md, HANDOFF.md document tags, `discover --tag`, the web Tags column/filter/`sort=tag`, backfill behavior. (D372)
+- AC-217. The 0.7.0 CHANGELOG entry records the mark feature with the tag feature. (D372)
+- AC-218. No manual tag add/remove route exists in the web UI. (D366)
+- AC-219. Every mark button carries `aria-pressed` set `true` only on the active mark, `false` elsewhere. (D362)
+- AC-220. Unmarked rows carry no `class="marked"`. (D362)
+- AC-221. Strikethrough CSS applies in every preset. (D362)
+- AC-222. The mark route returns 400 for a non-form content type. (D363)
+- AC-223. The mark route returns 413 for an oversized body with `Connection: close`. (D363)
+- AC-224. Each mark POST appends exactly one audit event. (D376)
+- AC-225. A mark POST writes no table except `prospect_marks`. (D376)
+- AC-226. `stats` counts include keys `prospect_marks`, `prospect_tags`. (D378)
+- AC-227. A failed audit append after mark commit renders the plain 500 page with the mark still stored. (D376)
+- AC-228. The detail page shows `Tags: (none)` for an untagged prospect. (D369)
+- AC-229. The detail page escapes tag text. (D369)
+- AC-230. Export records include `mark: null` with `tags: []` for unmarked untagged prospects. (D378)
+- AC-231. `marked_at` matches UTC RFC 3339 ending in `Z`. (D378)
+- AC-232. Switching a mark assigns `marked_at` from the current UTC clock. (D378)
+- AC-233. Tag normalization trims, lowercases, collapses internal whitespace. (D366)
+- AC-234. `prospect_tags` enforces the composite primary key with a `prospect_tags_tag` index. (D366)
+- AC-235. `discover --query "   "` records `tag: null` with no tag rows. (D367)
+- AC-236. Discovery never removes an existing tag. (D367)
+- AC-237. `discover --query q --tag all` exits 2 without writing prospects. (D378)
+- AC-238. `discover --query all` exits 2 naming `--query` without writing prospects. (D378)
+- AC-239. Migration 4 backfill skips a `source_query` normalizing empty or to `all`. (D378)
+- AC-240. Migration 4 backfill leaves `replies-paste` rows untagged. (D368) (D378)
+- AC-241. A deduped `replies-paste` prospect gains a discovery tag. (D378)
+- AC-242. Migration 4 backfill sets tag `created_at` to UTC RFC 3339 with `Z`. (D378)
+- AC-243. `web_default_tag` applies its tag filter on initial index load. (D370)
+- AC-244. `tag=all` or empty applies no tag filter. (D370)
+- AC-245. An unknown tag renders zero rows with the index chrome. (D370)
+- AC-246. The tag dropdown options are `all` with the sorted distinct vault tags. (D370)
+- AC-247. The active filter line includes `tag=<value>`. (D370)
+- AC-248. `?tag=Local++Business` matches the normalized `local business` tag. (D370)
+- AC-249. `sort=tag` orders multi-tag rows by their lexicographically first tag. (D370)
+- AC-250. `sort=tag` breaks first-tag ties by ascending id. (D370)
+- AC-251. `serve --help` lists the `tag` sort value. (D370)
+- AC-252. §13.6 documents `web_default_tag` with the `tag` sort value. (D377)
+- AC-253. An invalid `web_default_tag` at startup exits 2. (D377)
+- AC-254. An invalid `web_default_tag` reload keeps last-good config with a warning banner. (D377)
+- AC-255. Purge deletes `prospect_marks` before `prospects` with foreign keys enabled. (D378)
+- AC-256. Purge is idempotent with mark rows present. (D378)
+- AC-257. Purge deletes `prospect_tags` before `prospects` with foreign keys enabled. (D378)
+- AC-258. A purge tombstone is appended for each non-empty mark or tag table. (D378)
+- AC-259. Outbox render output is unchanged when marks or tags exist. (D371)
+- AC-260. The detail page lists tags sorted ascending separated by `, `. (D369)
+- AC-261. `web_default_tag` query override applies for one visit only. (D370)
+- AC-262. Migration 4 backfill tags a row with NULL `source_tool` when `source_query` is valid. (D378)
+- AC-263. `prospect_marks` rejects a mark outside `sent`, `skipped`. (D360)
+- AC-264. `prospect_marks` enforces `prospect_id` primary key, foreign key to `prospects(id)`, NOT NULL `marked_at`. (D360)
+- AC-265. `prospect_tags` enforces NOT NULL `prospect_id`, `tag`, `created_at` with foreign key to `prospects(id)`. (D366)
+- AC-266. Migration 4 stamps `user_version` 4. (D360)
+- AC-267. A mark DB write failure appends no audit event. (D376)
+- AC-268. A mark DB write failure renders the 3.149 error path. (D376)
+- AC-269. An audit-append failure after mark commit reports the failure on stderr without leaking it in the 500 page. (D376)
+- AC-270. Mark timestamp assignment is clock-injectable for tests. (D378)
+- AC-271. A tag bearing HTML or quote markup renders escaped on the index, dropdown, active filter line with no executable markup. (D369)
+- AC-272. A multi-filter fixture applying q, group, tag, sort, page_size, page returns the exact ordered slice. (D377)
+- AC-273. `purge` dry-run `deleted` counts include `prospect_marks` with `prospect_tags`. (D378)
+- AC-274. A purge tombstone for `prospect_marks` carries payload `{table, rows}`. (D378)
+- AC-275. Discovery-inserted tag rows carry UTC RFC 3339 `created_at` ending in `Z`. (D378)
+
+### 15.3 Design conventions (appended)
+
+- DC-15. Marks are manual visual annotations, never workflow state: they do not feed 3.108 grouping, 3.109 draft selection, throttle, suppression, or send. (D361)
+- DC-16. Both mark states share the same whole-row strikethrough; the active state is conveyed by `aria-pressed="true"`, not color alone. (D362)
+- DC-17. Tags classify the discovery run's query or campaign; they are independent of workflow group and manual marks. (D366)
+
+### 15.4 Error handling (appended rows)
+
+| Condition | Behavior | Decision |
+|---|---|---|
+| Invalid or missing `mark` on the mark POST | Plain 400 page naming the field; nothing stored | (D363) |
+| Unknown prospect id on the mark route | Plain 404 page | (D363) |
+| GET on `/p/<id>/mark` | Plain 405 page | (D363) |
+| Unauthenticated mark POST | Plain 401 before the body is read; `Connection: close` | (D363) (D339) |
+| `discover --tag` normalizes empty or `all` | Exit 2 naming `--tag`; no prospects written | (D367) (D378) |
+| `discover --query` normalizes `all` | Exit 2 naming `--query`; no prospects written | (D378) |
+| Mark DB write fails | Plain 3.149 error path; no audit event appended | (D376) |
+| Mark audit append fails after commit | Plain 500 page; mark stays committed; failure on stderr | (D376) |
+| Invalid `web_default_tag` | Startup exit 2; reload keeps last-good with warning banner | (D377) |
+
+### 15.5 Data and appendix note
+
+The action set of 3.5 gains nothing. `discover` gains the optional `--tag TAG` flag; §13.6 gains `web_default_tag` and the `web_sort=tag` value and the `serve --help` epilog mirrors both. `outbox render` never reads or writes marks or tags. New data is `prospect_marks` plus per-prospect export `mark`, and `prospect_tags` plus per-prospect export `tags`; base §2/§5.2/§5.3/§13.6 rows are updated in place per D379. (D359) (D360) (D366) (D370) (D371) (D372) (D379)
