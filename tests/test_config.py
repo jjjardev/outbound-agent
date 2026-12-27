@@ -18,16 +18,10 @@ def clean_outbound_env(monkeypatch):
 
 @pytest.fixture
 def config(tmp_path):
-    """Config over the shipped template, minus its `secret_file` line.
-
-    The skeleton's SECRET_KEY_RE matches the template's own `secret_file`
-    key, so the conftest fixture cannot load it; this keeps every other value.
-    """
-    template = (ROOT / "outbound.toml").read_text(encoding="utf-8")
-    lines = [line for line in template.splitlines()
-             if not line.strip().startswith("secret_file")]
+    """Config over the shipped template with temporary storage paths."""
     cfg_path = tmp_path / "outbound.toml"
-    cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cfg_path.write_text((ROOT / "outbound.toml").read_text(encoding="utf-8"),
+                        encoding="utf-8")
     cfg = oa.Config(str(cfg_path))
     cfg.load()
     cfg.values["vault_dir"] = str(tmp_path / "outbound_data")

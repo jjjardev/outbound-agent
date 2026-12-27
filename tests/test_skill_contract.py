@@ -1,9 +1,7 @@
 """Contract test: skill.md's action map must match the parser surface.
 
 Rule 3.53 / AC-55 / D23 / D65: the manual maps every action and flag to the
-CLI. skill.md is harness-owned documentation, so a mismatch is never edited
-away here: the focused mismatch test is marked xfail (non-strict) and the gap
-is declared in KNOWN_GAPS and in the build receipt.
+CLI. Any mismatch not explicitly declared in KNOWN_GAPS fails the suite.
 """
 from __future__ import annotations
 

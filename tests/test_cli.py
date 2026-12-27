@@ -1,9 +1,7 @@
-"""CLI surface tests: the D28 action set, exit codes, and the global --json flag.
+"""CLI surface tests: the cumulative action set, exit codes, and global flags.
 
 The parser and ``main`` are the frozen interface (spec 3.1-3.5, 5.2,
-AC-74/AC-75). Behavior the contract requires but the skeleton does not
-implement yet is marked xfail (strict=False) with a "pending engine" reason,
-never skipped.
+AC-74/AC-75/AC-129/AC-139). Any mismatch fails the suite; nothing is skipped.
 """
 import argparse
 import json

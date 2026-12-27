@@ -1,5 +1,8 @@
 # Parallel build partition (pilot, stress run)
 
+> Historical record of the 2026-12-22 parallel-build pilot (spec revision 10).
+> Not a current contract; see `HANDOFF.md` and `spec/spec.md` for today's state.
+
 - Lane: `greenfield` - parallel build lane, opt-in.
 - Contract: `spec/spec.md` (FROZEN, revision 10).
 - Integrator: the harness (main context) - sole writer to shared surfaces and sole merger.

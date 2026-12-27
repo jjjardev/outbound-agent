@@ -1,8 +1,7 @@
 """Round-trip proof for the fake SMTP/IMAP fixtures (AC-67, D38).
 
 The first block proves the fakes themselves with the stdlib clients; the
-last block wires the engine's Mailer/Mailbox seams to them and is expected
-to fail until those seams are implemented.
+last block wires the engine's Mailer/Mailbox seams to them.
 """
 from __future__ import annotations
 

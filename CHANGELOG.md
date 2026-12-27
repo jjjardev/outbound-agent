@@ -5,6 +5,40 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+### Added
+- Contract conformance pass: `selftest --json` emits the `{checks}` envelope;
+  global flags (`--json`, `--config`, `--timezone`) are accepted before or
+  after the action; `discover` reports `added`/`deduped`; `research` reports
+  `tags`; `draft schedule` reports `scheduled_at`; `calendar propose` reports
+  `slots`; `replies show` wraps `{reply}`.
+- Coherence guards: `tools/check_version.py` also checks the `SKILL.md`
+  metadata version and the newest `CHANGELOG.md` release heading; the new
+  `tests/test_docs_coherence.py` pins the docs to the spec revision, contract
+  hash, §13.6 key set, presets, and token rule.
+
+### Fixed
+- `draft add` refuses invalid (exit 2), suppressed (exit 1), and missing
+  addresses; `send` exits 1 on zero approved drafts, skipped recipients, or
+  throttle, refuses an unset `from_address` (exit 2), leaves a failed SMTP
+  attempt pending, exits 1 with counts on a partial dispatch, and claims
+  drafts transactionally so concurrent sends deliver once.
+- `check` exits 1 on audit discrepancies and ignores confirmations tombstoned
+  by purge; `--repair` replays missing events without hiding remaining extras.
+- SMTP/IMAP connection failures and unusable vault paths exit 2 with an error
+  envelope instead of a traceback; `replies label` defaults confidence to the
+  stored classifier value; label/confirm unsubscribe adds a suppression;
+  `replies poll` tracks folder/UIDVALIDITY and honors `List-Unsubscribe`.
+- `queue --edit` runs the body-URL evidence check; duplicate `suppress add` is
+  a no-op with a message; `suppress remove ID` accepts the documented
+  positional id; unique audit event ids use UUID suffixes.
+- `discover` skips an invalid address with a warning; `mx_check=true` performs
+  a stdlib DNS MX lookup and warns-and-continues when it fails; `send` warns
+  when `list_unsubscribe` is unset.
+- Docs/coherence: `AGENTS.md` and `README.md` cite revision 29/Amendments 1-4;
+  `skill.md` and `HANDOFF.md` document the §13.6 schema and token rule;
+  `outbound.toml` lists the `night` preset and env mirrors; the 0.6.0 entry's
+  spec reference is corrected to 3.132-3.152; skeleton leftovers removed.
+
 ## [0.6.2] - 2026-12-25
 
 ### Fixed
@@ -28,7 +62,7 @@ Keep a Changelog; versioning is semantic.
 
 ### Added
 - Local web UI: `serve [--host H] [--port N]` runs a token-gated, stdlib-only
-  HTTP server over the vault (spec 13.132-3.152, D272-D342). A phone on the
+  HTTP server over the vault (spec 3.132-3.152, D272-D342). A phone on the
   same Wi-Fi can browse the TODAY-grouped prospect index, open a prospect
   with its copyable draft, dossier and evidence, and approve/skip/edit via
   POST forms. There is deliberately no send button; dispatch stays the

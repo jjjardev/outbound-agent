@@ -7,6 +7,8 @@ Maintainer gate, stdlib only. It asserts:
   3. Every `outbound-agent <X.Y.Z>` mention in tracked *.md/*.py/*.toml files
      matches VERSION. This script and its test are ignored: they carry version
      literals as fixtures.
+  4. SKILL.md frontmatter version and the newest CHANGELOG release heading
+     match VERSION.
 
 Exit codes: 0 consistent, 1 inconsistent, 2 usage or IO error.
 """
@@ -125,6 +127,48 @@ def check_mentions(root: Path, version: str) -> list[str]:
     return problems
 
 
+def _read_optional(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise CheckError(f"cannot read {path}: {exc}") from exc
+
+
+def check_skill_metadata(root: Path, version: str) -> list[str]:
+    """SKILL.md's marketplace frontmatter version must match VERSION."""
+    text = _read_optional(root / "SKILL.md")
+    if text is None:
+        return []
+    front = re.match(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
+    if not front:
+        return ["SKILL.md has no YAML frontmatter"]
+    found = re.search(r"^[ \t]*version:\s*(\S+)\s*$", front.group(1),
+                      re.MULTILINE)
+    if not found:
+        return ["SKILL.md frontmatter has no version field"]
+    if found.group(1) != version:
+        return [f"SKILL.md metadata version {found.group(1)}, "
+                f"engine VERSION is {version}"]
+    return []
+
+
+def check_changelog_release(root: Path, version: str) -> list[str]:
+    """The newest CHANGELOG release heading must match VERSION."""
+    text = _read_optional(root / "CHANGELOG.md")
+    if text is None:
+        return []
+    headings = re.findall(
+        r"^## \[(\d+\.\d+\.\d+)\]", text, re.MULTILINE)
+    if not headings:
+        return []
+    if headings[0] != version:
+        return [f"CHANGELOG.md latest release {headings[0]}, "
+                f"engine VERSION is {version}"]
+    return []
+
+
 def check(root: Path, engine=None) -> list[str]:
     """Return every inconsistency; an empty list means the tree is consistent."""
     root = Path(root).resolve()
@@ -135,6 +179,8 @@ def check(root: Path, engine=None) -> list[str]:
         return [f"VERSION {version!r} is not semver (MAJOR.MINOR.PATCH)"]
     problems = check_version_command(root, version)
     problems.extend(check_mentions(root, version))
+    problems.extend(check_skill_metadata(root, version))
+    problems.extend(check_changelog_release(root, version))
     return problems
 
 

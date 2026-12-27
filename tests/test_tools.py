@@ -81,6 +81,30 @@ def test_missing_engine_exits_2(tmp_path):
     assert "outbound_agent.py" in result.stderr
 
 
+def test_skill_and_changelog_versions_are_checked(tmp_path):
+    write_fixture(tmp_path)
+    (tmp_path / "SKILL.md").write_text(
+        "---\nname: x\nversion: 9.9.9\n---\nbody\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [8.8.8] - 2026-01-01\n",
+        encoding="utf-8")
+    result = run_checker(tmp_path)
+    assert result.returncode == 1
+    assert "SKILL.md" in result.stderr and "9.9.9" in result.stderr
+    assert "CHANGELOG.md" in result.stderr and "8.8.8" in result.stderr
+
+
+def test_skill_and_changelog_matching_versions_pass(tmp_path):
+    write_fixture(tmp_path)
+    (tmp_path / "SKILL.md").write_text(
+        "---\nname: x\nversion: 1.2.3\n---\nbody\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n",
+        encoding="utf-8")
+    result = run_checker(tmp_path)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("value", ["0.1.0", "1.2.3-rc.1", "10.20.30+build.5"])
 def test_semver_accepts(value):
     assert check_version.is_semver(value)

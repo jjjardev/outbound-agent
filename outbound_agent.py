@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 from typing import ClassVar
 
@@ -147,26 +148,22 @@ MIGRATIONS = {
 
 
 class OutboundError(Exception):
-    """Usage, config, or hard error: exit 2.
+    """Engine error with an envelope slug and exit code.
 
-    `code` is the envelope error slug (§12.7 uses `no_inbound_message`).
+    `code` is the envelope error slug (§12.7 uses `no_inbound_message`);
+    `exit_code` is 2 for usage/hard errors and 1 for refused outcomes that
+    §4 defines as partial (for example a suppressed recipient at queue time).
     """
 
-    def __init__(self, message: str, code: str = "error"):
+    def __init__(self, message: str, code: str = "error",
+                 exit_code: int = 2):
         super().__init__(message)
         self.code = code
+        self.exit_code = exit_code
 
 
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
-
-
-def _json_out(action: str, data=None, error: str | None = None, as_json=False):
-    if as_json:
-        print(json.dumps(_envelope(action, data=data, error=error),
-                         ensure_ascii=False))
-    elif error:
-        print(f"ERROR: {error}", file=sys.stderr)
 
 
 # --- URL guard (D45): resolve once, validate every address, pin the result --
@@ -412,6 +409,116 @@ _ADDR_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 def _valid_email(value: str) -> bool:
     return bool(_ADDR_RE.match((value or "").strip()))
+
+
+def _dns_name(data: bytes, offset: int) -> tuple[str, int]:
+    """Decode a DNS name (with compression pointers); return (name, next)."""
+    labels: list[str] = []
+    seen: set[int] = set()
+    next_offset = None
+    while 0 <= offset < len(data) and offset not in seen:
+        seen.add(offset)
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            return ".".join(labels), (
+                next_offset if next_offset is not None else offset)
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(data):
+                break
+            if next_offset is None:
+                next_offset = offset + 2
+            offset = ((length & 0x3F) << 8) | data[offset + 1]
+            continue
+        offset += 1
+        labels.append(data[offset:offset + length].decode("ascii", "ignore"))
+        offset += length
+    return ".".join(labels), (
+        next_offset if next_offset is not None else offset)
+
+
+def _mx_lookup(domain: str, timeout: float = 5.0) -> list[str]:
+    """Best-effort MX lookup over UDP DNS, stdlib only (3.52/D88)."""
+    import random
+    import struct
+    domain = domain.strip().rstrip(".")
+    if not domain:
+        raise OSError("empty domain")
+    servers: list[str] = []
+    try:
+        with open("/etc/resolv.conf", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    servers.append(parts[1].strip("[]"))
+    except OSError:
+        pass
+    if not servers:
+        raise OSError("no DNS nameserver configured")
+    qname = b"".join(
+        bytes([len(label)]) + label.encode("ascii")
+        for label in domain.split(".")) + b"\x00"
+    ident = random.randrange(1, 65536)
+    query = (struct.pack(">HHHHHH", ident, 0x0100, 1, 0, 0, 0)
+             + qname + struct.pack(">HH", 15, 1))
+    last_error: Exception | None = None
+    for server in servers:
+        try:
+            family = socket.AF_INET6 if ":" in server else socket.AF_INET
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.sendto(query, (server, 53))
+                response, _ = sock.recvfrom(512)
+        except OSError as exc:
+            last_error = exc
+            continue
+        if len(response) < 12:
+            last_error = OSError("short DNS response")
+            continue
+        rid, flags, qd, an, _ns, _ar = struct.unpack(
+            ">HHHHHH", response[:12])
+        if rid != ident or flags & 0x000F:
+            last_error = OSError("DNS error response")
+            continue
+        pos = 12
+        try:
+            for _ in range(qd):
+                _, pos = _dns_name(response, pos)
+                pos += 4
+            hosts: list[tuple[int, str]] = []
+            for _ in range(an):
+                _, pos = _dns_name(response, pos)
+                if pos + 10 > len(response):
+                    break
+                rtype, rclass, _ttl, rdlen = struct.unpack(
+                    ">HHIH", response[pos:pos + 10])
+                pos += 10
+                end = min(pos + rdlen, len(response))
+                if rtype == 15 and rclass == 1 and pos + 2 <= end:
+                    pref = struct.unpack(">H", response[pos:pos + 2])[0]
+                    host, _ = _dns_name(response, pos + 2)
+                    if host:
+                        hosts.append((pref, host))
+                pos = end
+        except (IndexError, struct.error) as exc:
+            last_error = exc
+            continue
+        if hosts:
+            return [host for _pref, host in sorted(hosts)]
+        last_error = OSError(f"no MX records for {domain}")
+    raise OSError(str(last_error or f"MX lookup failed for {domain}"))
+
+
+def _warn_on_mx_failure(email: str, config) -> None:
+    if not _truthy(config.get("mx_check", False)):
+        return
+    domain = email.rsplit("@", 1)[-1]
+    try:
+        if not _mx_lookup(domain):
+            raise OSError(f"no MX records for {domain}")
+    except OSError as exc:
+        print(f"warning: MX lookup failed for {domain}: {exc}",
+              file=sys.stderr)
 
 
 def _company_slug(company: str) -> str:
@@ -733,25 +840,34 @@ class Vault:
 
     def connect(self) -> sqlite3.Connection:
         if self.conn is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            # check_same_thread off: the web UI shares this connection across
-            # handler threads and serializes access with its state lock.
-            self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
-            self.conn.row_factory = sqlite3.Row
-            self.conn.execute("PRAGMA journal_mode=WAL")
-            self.conn.execute("PRAGMA foreign_keys=ON")
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                # check_same_thread off: the web UI shares this connection
+                # across handler threads and serializes with its state lock.
+                self.conn = sqlite3.connect(
+                    str(self.path), check_same_thread=False, timeout=30)
+                self.conn.row_factory = sqlite3.Row
+                self.conn.execute("PRAGMA journal_mode=WAL")
+                self.conn.execute("PRAGMA foreign_keys=ON")
+            except (OSError, sqlite3.Error) as exc:
+                raise OutboundError(
+                    f"cannot open vault {self.path}: {exc}") from exc
         return self.conn
 
     def migrate(self) -> int:
         """Apply MIGRATIONS up to SCHEMA_VERSION and stamp user_version."""
         conn = self.connect()
-        current = conn.execute("PRAGMA user_version").fetchone()[0]
-        for version in sorted(MIGRATIONS):
-            if version > current:
-                conn.executescript(MIGRATIONS[version])
-                conn.execute(f"PRAGMA user_version={version}")
-        conn.commit()
-        return conn.execute("PRAGMA user_version").fetchone()[0]
+        try:
+            current = conn.execute("PRAGMA user_version").fetchone()[0]
+            for version in sorted(MIGRATIONS):
+                if version > current:
+                    conn.executescript(MIGRATIONS[version])
+                    conn.execute(f"PRAGMA user_version={version}")
+            conn.commit()
+            return conn.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.Error as exc:
+            raise OutboundError(
+                f"cannot migrate vault {self.path}: {exc}") from exc
 
     def counts(self) -> dict:
         conn = self.connect()
@@ -849,7 +965,7 @@ class Vault:
             for table, n in counts.items():
                 if n:
                     fh.write(json.dumps(
-                        {"event_id": f"purge-{table}-{int(time.time())}",
+                        {"event_id": f"purge-{table}-{uuid.uuid4().hex}",
                          "ts": _now(), "actor": "agent", "action": "tombstone",
                          "payload": {"table": table, "rows": n}},
                         ensure_ascii=False) + "\n")
@@ -863,12 +979,18 @@ class Vault:
 
     def add_suppression(self, value: str, reason: str = "") -> int:
         conn = self.connect()
-        scope = "email" if "@" in value else "domain"
+        cleaned = value.strip().lower()
+        scope = "email" if "@" in cleaned else "domain"
         cur = conn.execute(
             "INSERT OR IGNORE INTO suppressions (scope, value, reason, created_at) "
-            "VALUES (?, ?, ?, datetime('now'))", (scope, value.lower(), reason))
+            "VALUES (?, ?, ?, datetime('now'))", (scope, cleaned, reason))
         conn.commit()
-        return cur.lastrowid
+        if cur.rowcount:
+            return cur.lastrowid
+        row = conn.execute(
+            "SELECT id FROM suppressions WHERE scope = ? AND value = ?",
+            (scope, cleaned)).fetchone()
+        return row["id"] if row else cur.lastrowid
 
     def list_suppressions(self) -> list[dict]:
         return [dict(r) for r in self.connect().execute(
@@ -1045,6 +1167,8 @@ class DiscoveryAdapter:
 
     def __init__(self, vault: Vault, config: Config):
         self.vault, self.config = vault, config
+        self.last_added = 0
+        self.last_deduped = 0
 
     def discover(self, query: str, tool: str | None = None,
                  results: str | None = None, limit: int | None = None,
@@ -1093,11 +1217,15 @@ class DiscoveryAdapter:
             raise OutboundError("adapter output must be a JSON list")
         items = items[:limit]
         conn = self.vault.connect()
-        added = 0
+        added = deduped = 0
         for item in items:
             if not isinstance(item, dict):
                 raise OutboundError("adapter item must be an object")
             email = (item.get("email") or "").strip().lower() or None
+            if email and not _valid_email(email):
+                print(f"warning: skipping discovery item with invalid "
+                      f"address {email!r}", file=sys.stderr)
+                continue
             company, person = item.get("company"), item.get("person")
             existing = None
             if email:
@@ -1108,6 +1236,7 @@ class DiscoveryAdapter:
                     "SELECT id FROM prospects WHERE company = ? AND person = ?",
                     (company, person)).fetchone()
             if existing is not None:
+                deduped += 1
                 continue
             conn.execute(
                 "INSERT INTO prospects (company, person, email, role, signals_json, "
@@ -1118,6 +1247,7 @@ class DiscoveryAdapter:
                  target_type, _now(), _now()))
             added += 1
         conn.commit()
+        self.last_added, self.last_deduped = added, deduped
         return [dict(r) for r in conn.execute("SELECT * FROM prospects ORDER BY id")]
 
 
@@ -1276,6 +1406,18 @@ class DraftQueue:
                                 (prospect_id,)).fetchone()
         if prospect is None:
             raise OutboundError(f"unknown prospect {prospect_id}")
+        email = (prospect["email"] or "").strip()
+        if not email:
+            raise OutboundError(
+                "prospect has no address; refusing to queue a draft (D140)")
+        if not _valid_email(email):
+            raise OutboundError(
+                f"invalid address {email!r}; refusing to queue a draft (D88)")
+        _warn_on_mx_failure(email, self.config)
+        if self.vault.is_suppressed(email):
+            raise OutboundError(
+                f"prospect {email} is suppressed; refusing to queue (D36/D61)",
+                code="suppressed", exit_code=EXIT_PARTIAL)
         if not _address_provenance(conn, prospect):
             raise OutboundError(
                 f"address {prospect['email']!r} has no provenance: it is neither "
@@ -1408,6 +1550,7 @@ class DraftQueue:
                 raise OutboundError(f"cannot read body file: {exc}")
         else:
             body = row["body_md"]
+        _check_body_evidence(body, _evidence_url_set(conn))
         conn.execute(
             "UPDATE drafts SET subject = ?, body_md = ?, status = "
             "CASE WHEN status = 'approved' THEN 'draft' ELSE status END WHERE id = ?",
@@ -1466,7 +1609,8 @@ def append_audit(vault: Vault, actor: str, action: str,
                  payload: dict | None = None) -> str:
     path = Path(vault.path).parent / "audit.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    event = {"event_id": f"{int(time.time() * 1000)}-{os.getpid()}-{action}",
+    event = {"event_id": (f"{int(time.time() * 1000)}-{os.getpid()}-"
+                          f"{uuid.uuid4().hex[:8]}-{action}"),
              "ts": _now(), "actor": actor, "action": action,
              "payload": _redact(payload or {})}
     with open(path, "a", encoding="utf-8") as fh:
@@ -1488,15 +1632,20 @@ class Mailer:
         host = self.config.get("smtp_host", "localhost")
         port = int(self.config.get("smtp_port", 587) or 587)
         ctx = ssl.create_default_context()
-        if self.config.get("smtp_tls", "starttls") == "ssl":
-            s = smtplib.SMTP_SSL(host, port, timeout=30, context=ctx)
-        else:
-            s = smtplib.SMTP(host, port, timeout=30)
-            s.starttls(context=ctx)
-        user = self.config.get("smtp_user")
-        if user:
-            s.login(user, _secret("OUTBOUND_SMTP_PASSWORD", self.config))
-        return s
+        try:
+            if self.config.get("smtp_tls", "starttls") == "ssl":
+                s = smtplib.SMTP_SSL(host, port, timeout=30, context=ctx)
+            else:
+                s = smtplib.SMTP(host, port, timeout=30)
+                s.starttls(context=ctx)
+            user = self.config.get("smtp_user")
+            if user:
+                s.login(user, _secret("OUTBOUND_SMTP_PASSWORD", self.config))
+            return s
+        except OutboundError:
+            raise
+        except (OSError, smtplib.SMTPException) as exc:
+            raise OutboundError(f"SMTP connection failed: {exc}") from exc
 
     def _message(self, draft, prospect, conn):
         from email.message import EmailMessage
@@ -1543,24 +1692,29 @@ class Mailer:
             conn.commit()
             append_audit(self.vault, "agent", "reconcile",
                          {"send": send_id, "outcome": outcome})
-            return {"reconciled": send_id, "outcome": outcome}
-        # Cancel sequences whose prospect replied, bounced, or was suppressed.
+            return {"reconciled": send_id, "outcome": outcome,
+                    "sent": 1 if outcome == "sent" else 0,
+                    "failed": 1 if outcome == "failed" else 0, "skipped": 0}
+        # Cancel sequences whose prospect replied or was suppressed.
         conn.execute(
             "UPDATE sequences SET state = 'cancelled', cancel_reason = 'reply' "
             "WHERE state = 'scheduled' AND prospect_id IN (SELECT prospect_id FROM replies WHERE prospect_id IS NOT NULL)")
-        conn.execute(
-            "UPDATE sequences SET state = 'cancelled', cancel_reason = 'suppression' "
-            "WHERE state = 'scheduled' AND prospect_id IN (SELECT p.id FROM prospects p JOIN suppressions s ON s.scope = 'email' AND s.value = lower(p.email))")
+        scheduled = conn.execute(
+            "SELECT id, prospect_id FROM sequences WHERE state = 'scheduled'").fetchall()
+        for seq in scheduled:
+            prow = conn.execute(
+                "SELECT email FROM prospects WHERE id = ?",
+                (seq["prospect_id"],)).fetchone()
+            if prow and prow["email"] and self.vault.is_suppressed(prow["email"]):
+                conn.execute(
+                    "UPDATE sequences SET state = 'cancelled', "
+                    "cancel_reason = 'suppression' WHERE id = ? AND state = 'scheduled'",
+                    (seq["id"],))
         conn.commit()
         now = time.time()
         iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts))
-        hourly = conn.execute("SELECT COUNT(*) FROM sends WHERE status = 'confirmed' AND ts >= ?", (iso(now - 3600),)).fetchone()[0]
-        daily = conn.execute("SELECT COUNT(*) FROM sends WHERE status = 'confirmed' AND ts >= ?", (iso(now - 86400),)).fetchone()[0]
         hlimit = int(self.config.get("hourly_limit", 5) or 5)
         dlimit = int(self.config.get("daily_limit", 20) or 20)
-        if hourly >= hlimit or daily >= dlimit:
-            return {"sent": 0, "failed": 0, "skipped": 0, "throttled": True,
-                    "reason": f"throttle: {hourly}/{hlimit} this hour, {daily}/{dlimit} this day"}
         now_iso = iso(now)
         rows = conn.execute(
             "SELECT d.* FROM drafts d WHERE d.status = 'approved' "
@@ -1568,6 +1722,23 @@ class Mailer:
             "AND NOT EXISTS (SELECT 1 FROM sends s WHERE s.draft_id = d.id AND s.status = 'pending') "
             "AND NOT EXISTS (SELECT 1 FROM sequences q WHERE q.draft_id = d.id AND q.state = 'cancelled') "
             "ORDER BY (d.scheduled_at IS NOT NULL), d.id", (now_iso,)).fetchall()
+        if not rows:
+            return {"sent": 0, "failed": 0, "skipped": 0, "throttled": False}
+        if not (self.config.get("from_address") or "").strip():
+            raise OutboundError(
+                "from_address is not set; refusing to send (D77)")
+        if not (self.config.get("list_unsubscribe") or "").strip():
+            print("warning: list_unsubscribe is unset; outgoing mail carries "
+                  "no List-Unsubscribe header (D82)", file=sys.stderr)
+        hourly = conn.execute(
+            "SELECT COUNT(*) FROM sends WHERE status = 'confirmed' AND ts >= ?",
+            (iso(now - 3600),)).fetchone()[0]
+        daily = conn.execute(
+            "SELECT COUNT(*) FROM sends WHERE status = 'confirmed' AND ts >= ?",
+            (iso(now - 86400),)).fetchone()[0]
+        if hourly >= hlimit or daily >= dlimit:
+            return {"sent": 0, "failed": 0, "skipped": 0, "throttled": True,
+                    "reason": f"throttle: {hourly}/{hlimit} this hour, {daily}/{dlimit} this day"}
         budget = min(hlimit - hourly, dlimit - daily)
         if limit is not None:
             budget = min(budget, limit)
@@ -1577,7 +1748,9 @@ class Mailer:
             for draft in rows:
                 if sent + failed >= budget:
                     break
-                prospect = conn.execute("SELECT * FROM prospects WHERE id = ?", (draft["prospect_id"],)).fetchone()
+                prospect = conn.execute(
+                    "SELECT * FROM prospects WHERE id = ?",
+                    (draft["prospect_id"],)).fetchone()
                 if prospect is None or not prospect["email"]:
                     skipped += 1
                     continue
@@ -1588,26 +1761,50 @@ class Mailer:
                 if dry_run:
                     sent += 1
                     continue
-                if smtp is None:
-                    smtp = self._smtp()
+                # D63/AC-52: claim the draft in a transaction so two send
+                # processes cannot both send it.
+                conn.execute("BEGIN IMMEDIATE")
+                fresh = conn.execute(
+                    "SELECT status FROM drafts WHERE id = ?",
+                    (draft["id"],)).fetchone()
+                pending = conn.execute(
+                    "SELECT 1 FROM sends WHERE draft_id = ? AND status = 'pending'",
+                    (draft["id"],)).fetchone()
+                cancelled = conn.execute(
+                    "SELECT 1 FROM sequences WHERE draft_id = ? AND state = 'cancelled'",
+                    (draft["id"],)).fetchone()
+                if (fresh is None or fresh["status"] != "approved"
+                        or pending is not None or cancelled is not None):
+                    conn.rollback()
+                    skipped += 1
+                    continue
                 cur = conn.execute(
                     "INSERT INTO sends (draft_id, ts, provider, message_id, status, created_at) "
                     "VALUES (?, ?, ?, ?, 'pending', ?)",
-                    (draft["id"], now_iso, f"smtp:{self.config.get('smtp_host')}", message_id, now_iso))
+                    (draft["id"], now_iso,
+                     f"smtp:{self.config.get('smtp_host')}", message_id, now_iso))
                 send_id = cur.lastrowid
                 conn.commit()
                 try:
+                    if smtp is None:
+                        smtp = self._smtp()
                     smtp.send_message(msg)
                 except Exception as exc:
-                    definitive = type(exc).__name__ in ("SMTPRecipientsRefused", "SMTPDataError", "SMTPSenderRefused")
+                    definitive = type(exc).__name__ in (
+                        "SMTPRecipientsRefused", "SMTPDataError",
+                        "SMTPSenderRefused")
                     if definitive:
                         conn.execute("UPDATE sends SET status = 'failed' WHERE id = ?", (send_id,))
                         conn.execute("UPDATE drafts SET status = 'draft' WHERE id = ?", (draft["id"],))
                         conn.commit()
                         failed += 1
                         continue
-                    conn.commit()
-                    raise OutboundError(f"smtp send failed (attempt left pending): {exc}")
+                    error = f"smtp send failed (attempt left pending): {exc}"
+                    if sent > 0 or failed > 0:
+                        return {"sent": sent, "failed": failed,
+                                "skipped": skipped, "throttled": False,
+                                "error": error}
+                    raise OutboundError(error)
                 conn.execute("UPDATE sends SET status = 'confirmed' WHERE id = ?", (send_id,))
                 conn.execute("UPDATE drafts SET status = 'sent' WHERE id = ?", (draft["id"],))
                 conn.commit()
@@ -1657,32 +1854,66 @@ class Mailbox:
         import ssl
         host = self.config.get("imap_host", "localhost")
         port = int(self.config.get("imap_port", 993) or 993)
-        if self.config.get("imap_ssl", True):
-            m = imaplib.IMAP4_SSL(host, port, ssl_context=ssl.create_default_context())
-        elif _is_loopback(host):
-            # Test-only plaintext against a loopback fake server (D102).
-            m = imaplib.IMAP4(host, port)
-        else:
-            raise OutboundError("plaintext IMAP is refused for a non-loopback host (D84)")
-        user = self.config.get("imap_user")
-        if user:
-            m.login(user, _secret("OUTBOUND_IMAP_PASSWORD", self.config))
-        return m
+        try:
+            if self.config.get("imap_ssl", True):
+                m = imaplib.IMAP4_SSL(
+                    host, port, ssl_context=ssl.create_default_context())
+            elif _is_loopback(host):
+                # Test-only plaintext against a loopback fake server (D102).
+                m = imaplib.IMAP4(host, port)
+            else:
+                raise OutboundError(
+                    "plaintext IMAP is refused for a non-loopback host (D84)")
+            user = self.config.get("imap_user")
+            if user:
+                m.login(user, _secret("OUTBOUND_IMAP_PASSWORD", self.config))
+            return m
+        except OutboundError:
+            raise
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise OutboundError(f"IMAP connection failed: {exc}") from exc
 
     def poll(self) -> dict:
         """IMAP fetch; idempotent by message-id; UIDVALIDITY + UID cursor (D44)."""
         import email
         import email.utils
+        import imaplib
         conn = self.vault.connect()
         folder = self.config.get("imap_folder", "INBOX")
-        row = conn.execute("SELECT value FROM meta WHERE key = 'imap_uid'").fetchone()
-        last_uid = int(json.loads(row["value"])) if row else 0
+        meta = {r["key"]: r["value"] for r in conn.execute(
+            "SELECT key, value FROM meta WHERE key IN "
+            "('imap_uid', 'imap_folder', 'imap_uidvalidity')")}
+        stored_uid = (int(json.loads(meta["imap_uid"]))
+                      if "imap_uid" in meta else 0)
         m = self._imap()
         new = quarantined = 0
         try:
             typ, data = m.select(folder, readonly=True)
             if typ != "OK":
                 raise OutboundError(f"cannot select {folder}: {data}")
+            uidvals = m.untagged_responses.get("UIDVALIDITY") or []
+            uidvalidity = None
+            if uidvals:
+                raw_uidv = uidvals[0]
+                if isinstance(raw_uidv, bytes):
+                    raw_uidv = raw_uidv.decode("ascii", "ignore")
+                raw_uidv = str(raw_uidv).strip()
+                try:
+                    uidvalidity = int(raw_uidv)
+                except (TypeError, ValueError):
+                    uidvalidity = raw_uidv
+            reset_cursor = (
+                ("imap_folder" in meta
+                 and meta["imap_folder"] != json.dumps(folder))
+                or ("imap_uidvalidity" in meta and uidvalidity is not None
+                    and meta["imap_uidvalidity"] != json.dumps(uidvalidity)))
+            last_uid = 0 if reset_cursor else stored_uid
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) "
+                         "VALUES ('imap_folder', ?)", (json.dumps(folder),))
+            if uidvalidity is not None:
+                conn.execute("INSERT OR REPLACE INTO meta (key, value) "
+                             "VALUES ('imap_uidvalidity', ?)",
+                             (json.dumps(uidvalidity),))
             typ, data = m.uid("search", None, f"{last_uid + 1}:*")
             uids = [int(u) for u in (data[0].split() if data and data[0] else []) if u]
             for uid in uids:
@@ -1736,14 +1967,21 @@ class Mailbox:
                     quarantined += 1
                 append_audit(self.vault, "agent", "reply",
                              {"message_id": message_id[:80], "prospect": prospect})
-                if intent == "unsubscribe" and sender:
-                    self.vault.add_suppression(sender, "unsubscribe reply")
+                if (intent == "unsubscribe"
+                        or (msg.get("List-Unsubscribe") or "").strip()) and sender:
+                    self.vault.add_suppression(
+                        sender, "list-unsubscribe" if msg.get("List-Unsubscribe")
+                        else "unsubscribe reply")
                 if intent == "bounce":
                     _handle_bounce(self.vault, conn, subject, body)
             if uids:
                 conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('imap_uid', ?)",
                              (json.dumps(max(uids)),))
             conn.commit()
+        except OutboundError:
+            raise
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise OutboundError(f"IMAP poll failed: {exc}") from exc
         finally:
             try:
                 m.logout()
@@ -1766,15 +2004,29 @@ class Mailbox:
     def label(self, reply_id: int, intent: str, confidence: float | None = None) -> dict:
         if intent not in INTENTS:
             raise OutboundError(f"unknown intent {intent!r}; one of {', '.join(INTENTS)}")
-        conf = 0.8 if confidence is None else float(confidence)
+        conn = self.vault.connect()
+        row = conn.execute("SELECT * FROM replies WHERE id = ?",
+                           (reply_id,)).fetchone()
+        if row is None:
+            raise OutboundError(f"unknown reply {reply_id}")
+        if confidence is None:
+            conf = (float(row["confidence"])
+                    if row["confidence"] is not None else 0.8)
+        else:
+            conf = float(confidence)
         if not 0 <= conf <= 1:
             raise OutboundError("confidence must be between 0 and 1")
-        conn = self.vault.connect()
-        if conn.execute("SELECT id FROM replies WHERE id = ?", (reply_id,)).fetchone() is None:
-            raise OutboundError(f"unknown reply {reply_id}")
         action = SUGGESTED_ACTION.get(intent, "review")
         conn.execute("UPDATE replies SET intent = ?, confidence = ?, classifier = 'agent', "
                      "suggested_action = ? WHERE id = ?", (intent, conf, action, reply_id))
+        if intent == "unsubscribe" and row["prospect_id"] is not None:
+            prow = conn.execute("SELECT email FROM prospects WHERE id = ?",
+                                (row["prospect_id"],)).fetchone()
+            if prow and prow["email"]:
+                self.vault.add_suppression(prow["email"], "unsubscribe label")
+                conn.execute(
+                    "UPDATE prospects SET status = 'suppressed', updated_at = ? "
+                    "WHERE id = ?", (_now(), row["prospect_id"]))
         conn.commit()
         append_audit(self.vault, "agent", "label",
                      {"reply": reply_id, "intent": intent, "confidence": conf})
@@ -2125,6 +2377,16 @@ class Mailbox:
                 (msg["message_id"], thread_prospect, f"thread_message:{msg['id']}",
                  msg["date"] or _now(), intent, conf, action, status, msg["id"]))
             reply_id = cur.lastrowid
+        if intent == "unsubscribe":
+            prow = conn.execute(
+                "SELECT r.prospect_id, p.email FROM replies r "
+                "LEFT JOIN prospects p ON p.id = r.prospect_id WHERE r.id = ?",
+                (reply_id,)).fetchone()
+            if prow and prow["prospect_id"] is not None and prow["email"]:
+                self.vault.add_suppression(prow["email"], "unsubscribe label")
+                conn.execute(
+                    "UPDATE prospects SET status = 'suppressed', updated_at = ? "
+                    "WHERE id = ?", (_now(), prow["prospect_id"]))
         conn.commit()
         append_audit(self.vault, "agent", "label",
                      {"reply": reply_id, "intent": intent, "confidence": conf,
@@ -2136,6 +2398,7 @@ class Mailbox:
 class CalendarWriter:
     def __init__(self, vault: Vault, config: Config):
         self.vault, self.config = vault, config
+        self.last_slots: list[str] = []
 
     def propose(self, reply_id: int, slots: str | None = None,
                 slots_file: str | None = None) -> str:
@@ -2155,6 +2418,7 @@ class CalendarWriter:
         values = [s.strip() for s in (raw or "").replace("\n", ",").split(",") if s.strip()]
         if not values:
             raise OutboundError("propose needs --slots or --slots-file (D49)")
+        self.last_slots = list(values)
         tz = self.config.get("timezone", "UTC")
         duration = 30
         organizer = self.config.get("from_address") or "organizer@example.invalid"
@@ -3302,15 +3566,27 @@ def cmd_serve(args):
     return EXIT_OK
 
 
+def _add_global_flags(parser: argparse.ArgumentParser,
+                      suppress: bool = False) -> None:
+    """Accept the global flags before or after the action (3.3/5.2)."""
+    default = argparse.SUPPRESS if suppress else None
+    parser.add_argument(
+        "--config", default=(argparse.SUPPRESS if suppress else DEFAULT_CONFIG))
+    parser.add_argument("--timezone", default=default)
+    parser.add_argument(
+        "--json", action="store_true",
+        default=(argparse.SUPPRESS if suppress else False))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="outbound-agent", description=__doc__.splitlines()[0])
-    p.add_argument("--config", default=DEFAULT_CONFIG)
-    p.add_argument("--timezone", default=None)
-    p.add_argument("--json", action="store_true")
+    _add_global_flags(p)
     sub = p.add_subparsers(dest="action", required=True)
 
     def add(name: str) -> argparse.ArgumentParser:
-        return sub.add_parser(name)
+        sp = sub.add_parser(name)
+        _add_global_flags(sp, suppress=True)
+        return sp
 
     pr = add("profile")
     pr.add_argument("verb", choices=["build", "set", "list"])
@@ -3328,7 +3604,7 @@ def build_parser() -> argparse.ArgumentParser:
     di.add_argument("--target-type")
 
     re_ = add("research")
-    re_.add_argument("prospect_id", nargs="?")
+    re_.add_argument("prospect_id", nargs="?", type=int)
     re_.add_argument("--all", action="store_true")
     re_.add_argument("--url", action="append")
     re_.add_argument("--limit", type=int)
@@ -3428,6 +3704,22 @@ def _envelope(action: str, data=None, error: str | None = None,
     return {"ok": True, "action": action, "data": data}
 
 
+def _usage_action(argv: list[str]) -> str:
+    """Best-effort action name for a usage-error envelope (D66)."""
+    skip = False
+    for token in argv:
+        if skip:
+            skip = False
+            continue
+        if token in ("--config", "--timezone"):
+            skip = True
+            continue
+        if token.startswith("-"):
+            continue
+        return token
+    return "cli"
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     wants_json = "--json" in argv
@@ -3438,8 +3730,8 @@ def main(argv=None) -> int:
         # main returns the code (callers get an int, never SystemExit).
         code = exc.code if isinstance(exc.code, int) else 2
         if code == 2 and wants_json:
-            action = next((a for a in argv if not a.startswith("-")), "cli")
-            print(json.dumps(_envelope(action, error="usage error (see stderr)")))
+            print(json.dumps(_envelope(_usage_action(argv),
+                                       error="usage error (see stderr)")))
         return code
     try:
         handler = globals()[DISPATCH[args.action]]
@@ -3449,10 +3741,7 @@ def main(argv=None) -> int:
             print(json.dumps(_envelope(args.action, error=str(exc),
                                        code=getattr(exc, "code", "error"))))
         print(f"ERROR: {exc}", file=sys.stderr)
-        return EXIT_USAGE
-    except NotImplementedError:
-        print(f"ERROR: {args.action} is not implemented yet (skeleton)", file=sys.stderr)
-        return EXIT_USAGE
+        return getattr(exc, "exit_code", EXIT_USAGE)
 
 
 def _context(args):
@@ -3498,11 +3787,19 @@ def cmd_profile(args):
 
 def cmd_discover(args):
     cfg, vault = _context(args)
-    prospects = DiscoveryAdapter(vault, cfg).discover(
+    adapter = DiscoveryAdapter(vault, cfg)
+    prospects = adapter.discover(
         args.query, tool=args.tool, results=args.results, limit=args.limit,
         target_type=args.target_type)
-    return _emit(args, "discover", {"added": len(prospects), "prospects": prospects},
+    data = {"added": adapter.last_added, "deduped": adapter.last_deduped,
+            "prospects": prospects}
+    return _emit(args, "discover", data,
+                 f"{adapter.last_added} added, {adapter.last_deduped} deduped, "
                  f"{len(prospects)} prospect(s) in the vault")
+
+
+def _evidence_tags(note: str) -> list[str]:
+    return list(dict.fromkeys(re.findall(r"\[(V#\d+|E|H)\]", note or "")))
 
 
 def cmd_research(args):
@@ -3519,9 +3816,10 @@ def cmd_research(args):
                      f"researched {len(ids)} prospect(s)")
     if args.prospect_id is None:
         raise OutboundError("research needs a prospect id or --all")
-    note = researcher.research(int(args.prospect_id), urls=args.url)
+    note = researcher.research(args.prospect_id, urls=args.url)
     return _emit(args, "research",
-                 {"prospect": args.prospect_id, "note_ref": note},
+                 {"prospect": args.prospect_id, "note_ref": note,
+                  "tags": _evidence_tags(note)},
                  f"research note written ({len(note.splitlines())} lines)")
 
 
@@ -3541,7 +3839,10 @@ def cmd_draft(args):
     if args.prospect is None:
         raise OutboundError("draft schedule needs --prospect")
     did = q.schedule(args.prospect, args.delay)
-    return _emit(args, "draft", {"draft_id": did}, f"scheduled follow-up draft {did}")
+    row = q.show(did)
+    return _emit(args, "draft",
+                 {"draft_id": did, "scheduled_at": row["scheduled_at"]},
+                 f"scheduled follow-up draft {did} for {row['scheduled_at']}")
 
 
 def cmd_queue(args):
@@ -3593,11 +3894,21 @@ def cmd_send(args):
     cfg, vault = _context(args)
     reconcile = None
     if args.reconcile is not None:
-        outcome = "sent" if args.sent else ("failed" if args.failed else None)
+        if args.dry_run:
+            raise OutboundError("--dry-run does not combine with --reconcile (3.33)")
+        if args.sent and args.failed:
+            raise OutboundError("use only one of --sent or --failed")
+        if not args.sent and not args.failed:
+            raise OutboundError("--reconcile needs --sent or --failed")
+        outcome = "sent" if args.sent else "failed"
         reconcile = (args.reconcile, outcome)
     result = Mailer(vault, cfg).send(dry_run=args.dry_run, limit=args.limit,
                                     reconcile=reconcile)
-    code = EXIT_PARTIAL if (result.get("throttled") or result.get("failed")) else EXIT_OK
+    partial = (result.get("throttled") or result.get("failed")
+               or result.get("skipped") or result.get("error"))
+    if reconcile is None and not partial and result.get("sent", 0) == 0:
+        partial = True  # §4: no approved drafts exits 1 with a count
+    code = EXIT_PARTIAL if partial else EXIT_OK
     return _emit(args, "send", result, json.dumps(result), code)
 
 
@@ -3611,7 +3922,7 @@ def cmd_replies(args):
     elif verb == "show":
         if args.reply_id is None:
             raise OutboundError("replies show needs an id")
-        data = mb.show(int(args.reply_id))
+        data = {"reply": mb.show(int(args.reply_id))}
     elif verb == "label":
         if args.reply_id is None or args.intent is None:
             raise OutboundError("replies label needs <id> <intent>")
@@ -3665,7 +3976,8 @@ def cmd_calendar(args):
         if args.reply is None:
             raise OutboundError("calendar propose needs --reply")
         path = cw.propose(args.reply, slots=args.slots, slots_file=args.slots_file)
-        return _emit(args, "calendar", {"ics_path": path}, f"wrote {path}")
+        return _emit(args, "calendar",
+                     {"ics_path": path, "slots": cw.last_slots}, f"wrote {path}")
     if args.target_id is None or not args.status:
         raise OutboundError("calendar mark needs an id and --status")
     data = cw.mark(args.target_id, args.status)
@@ -3677,12 +3989,24 @@ def cmd_suppress(args):
     if args.verb == "add":
         if not args.value:
             raise OutboundError("suppress add needs a value")
+        cleaned = args.value.strip().lower()
+        scope = "email" if "@" in cleaned else "domain"
+        existing = vault.connect().execute(
+            "SELECT id FROM suppressions WHERE scope = ? AND value = ?",
+            (scope, cleaned)).fetchone()
+        if existing is not None:
+            return _emit(args, "suppress",
+                         {"id": existing["id"], "duplicate": True},
+                         f"already suppressed {args.value} (no-op)")
         sid = vault.add_suppression(args.value, args.reason)
         return _emit(args, "suppress", {"id": sid}, f"suppressed {args.value}")
     if args.verb == "remove":
-        if args.id is None:
-            raise OutboundError("suppress remove needs --id")
-        ok = vault.remove_suppression(args.id)
+        entry_id = args.id
+        if entry_id is None and str(args.value or "").isdigit():
+            entry_id = int(args.value)
+        if entry_id is None:
+            raise OutboundError("suppress remove needs an id (positional or --id)")
+        ok = vault.remove_suppression(entry_id)
         return _emit(args, "suppress", {"removed": ok},
                      "removed" if ok else "not found",
                      EXIT_OK if ok else EXIT_PARTIAL)
@@ -3753,8 +4077,16 @@ def cmd_check(args):
                 events.append(json.loads(line))
             except json.JSONDecodeError:
                 continue
-    known = {e.get("payload", {}).get("send") for e in events
-             if e.get("action") == "send"}
+    # 3.50: tombstoned send confirmations (events before the latest sends
+    # tombstone) are not "extra" after a purge.
+    last_sends_tombstone = -1
+    for idx, event in enumerate(events):
+        payload = event.get("payload") or {}
+        if event.get("action") == "tombstone" and payload.get("table") == "sends":
+            last_sends_tombstone = idx
+    known = {event.get("payload", {}).get("send")
+             for idx, event in enumerate(events)
+             if event.get("action") == "send" and idx > last_sends_tombstone}
     confirmed = [r[0] for r in conn.execute(
         "SELECT id FROM sends WHERE status = 'confirmed'")]
     missing = [s for s in confirmed if s not in known]
@@ -3764,10 +4096,13 @@ def cmd_check(args):
         for s in missing:
             append_audit(vault, "agent", "send",
                          {"send": s, "replayed": True})
+    remaining_missing = 0 if args.repair else len(missing)
     data = {"integrity": integrity, "schema": schema, "fts5": fts5,
             "audit_missing": len(missing), "audit_extra": len(extra),
             "repaired": len(missing) if args.repair else 0}
-    code = EXIT_OK if integrity == "ok" and schema == SCHEMA_VERSION else EXIT_PARTIAL
+    clean = (integrity == "ok" and schema == SCHEMA_VERSION
+             and remaining_missing == 0 and not extra)
+    code = EXIT_OK if clean else EXIT_PARTIAL
     return _emit(args, "check", data, json.dumps(data), code)
 
 
@@ -3817,16 +4152,25 @@ def _selftest():
     ck(build_parser().parse_args(["calendar", "propose", "--reply", "3"]).reply == 3,
        "parser calendar --reply")
     ck(not check_url.__defaults__, "check_url has no bypass default")
-    print(f"selftest ok ({checks} checks)")
-    return EXIT_OK
+    return checks
 
 
 def cmd_selftest(args):
     try:
-        return _selftest()
+        checks = _selftest()
     except AssertionError as exc:
-        print(f"ERROR: selftest failed: {exc}", file=sys.stderr)
+        message = f"selftest failed: {exc}"
+        if getattr(args, "json", False):
+            print(json.dumps(_envelope("selftest", error=message)))
+        print(f"ERROR: {message}", file=sys.stderr)
         return EXIT_USAGE
+    if getattr(args, "json", False):
+        print(json.dumps(_envelope("selftest", data={"checks": checks})))
+    else:
+        print(f"selftest ok ({checks} checks)")
+    return EXIT_OK
+
+
 def cmd_version(args):
     if getattr(args, "json", False):
         print(json.dumps(_envelope("version", data={"version": VERSION})))

@@ -17,11 +17,7 @@ EXPECTED_TABLES = {
 
 @pytest.fixture
 def config(tmp_path):
-    """Minimal Config for the conftest `vault` fixture.
-
-    Overrides tests/conftest.py:config because the skeleton's SECRET_KEY_RE
-    rejects the shipped template's `secret_file` key.
-    """
+    """Minimal Config for the conftest `vault` fixture."""
     cfg_path = tmp_path / "outbound.toml"
     cfg_path.write_text('vault_dir = "outbound_data"\n', encoding="utf-8")
     cfg = oa.Config(str(cfg_path))
