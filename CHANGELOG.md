@@ -5,6 +5,8 @@ Keep a Changelog; versioning is semantic.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
 ### Added
 - Amendment 5 manual marks on the web index: every row has `Sent` and
   `Skipped` toggle controls backed by `POST /p/<id>/mark` and a new

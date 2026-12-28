@@ -63,7 +63,7 @@ amendments are deliberate and attributed.
 - Freeze the contract before Stage 2 and before release. Never build from a
   DRAFT spec or with OPEN questions outstanding unless the Oracle recorded a
   waiver.
-- Release format follows the prior tag (`v0.6.3`): bump `VERSION`,
+- Release format follows the prior tag (`v0.7.0`): bump `VERSION`,
   `SKILL.md` metadata, and the `CHANGELOG.md` heading together; `tools/check_version.py`
   enforces the pair. Changes since the last tag stay under `[Unreleased]`
   until the human authorizes a release.

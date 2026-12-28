@@ -132,13 +132,12 @@ last-good config with a warning banner:
 
 ## Status and open loops
 
-Current release: `outbound-agent 0.6.3`, contract revision 30 (381 decisions,
-Amendments 1-5); Amendment 5's manual marks and prospect tags are in the
-`Unreleased` section pending the 0.7.0 release gate. The test suite runs
-against stdlib fake SMTP/IMAP servers; there has been no real SMTP/IMAP
-provider run and no live prospect-site acceptance yet. The installed skill
-copies on a machine are refreshed at release gates, not by editing this
-checkout.
+Current release: `outbound-agent 0.7.0`, contract revision 30 (381 decisions,
+Amendments 1-5). Amendment 5 adds manual index marks and prospect tags as
+described above. The test suite runs against stdlib fake SMTP/IMAP servers;
+there has been no real SMTP/IMAP provider run and no live prospect-site
+acceptance yet. The installed skill copies on a machine are refreshed at
+release gates, not by editing this checkout.
 
 ## Layout
 
